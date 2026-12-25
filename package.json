@@ -1,0 +1,20 @@
+{
+  "name": "krikbuzz-live-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Krikbuzz Live - AI-Powered Real-Time Cricket Match Centre",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "build:backend": "npm --prefix backend run build",
+    "build:frontend": "npm --prefix frontend run build",
+    "start:unified": "node scripts/unified-gateway.mjs",
+    "test:backend": "npm --prefix backend test",
+    "test:contracts": "node scripts/contract-smoke.mjs",
+    "test:ws-load": "node scripts/ws-load-test.mjs",
+    "prisma:generate": "npm --prefix backend run prisma:generate",
+    "prisma:migrate": "npm --prefix backend run prisma:migrate",
+    "prisma:seed": "npm --prefix backend run prisma:seed"
+  }
+}
