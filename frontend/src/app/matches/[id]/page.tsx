@@ -269,7 +269,11 @@ function MatchCentreContent() {
   }, []);
 
   const handleMatchState = useCallback(
-    (payload: { snapshot?: MatchSummary | null; resultText?: string | null }) => {
+    (payload: {
+      snapshot?: MatchSummary | null;
+      resultText?: string | null;
+      inningsSummary?: { inningsNumber: number; highlights: string[] } | null;
+    }) => {
       if (payload.snapshot) {
         setMatch(payload.snapshot);
         setBalls(payload.snapshot.recentBalls ?? []);
@@ -277,12 +281,32 @@ function MatchCentreContent() {
           new CustomEvent('krikbuzz:match-pulse', { detail: { match: payload.snapshot } }),
         );
       } else {
+        if (payload.inningsSummary) {
+          setMatch((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  inningsSummary: payload.inningsSummary,
+                  resultText: payload.resultText ?? prev.resultText,
+                }
+              : prev,
+          );
+        }
         void fetchSnapshot();
       }
       void fetchInsights();
     },
     [fetchSnapshot, fetchInsights],
   );
+
+  useEffect(() => {
+    const onOnlineResync = () => {
+      void fetchSnapshot();
+      void fetchInsights();
+    };
+    window.addEventListener('krikbuzz:online-resync', onOnlineResync);
+    return () => window.removeEventListener('krikbuzz:online-resync', onOnlineResync);
+  }, [fetchSnapshot, fetchInsights]);
 
   const { connectionStatus, lastUpdatedAt, manualReconnect } = useMatchSocket({
     matchId,
@@ -353,7 +377,7 @@ function MatchCentreContent() {
         {loading ? (
           <div className="space-y-4 animate-pulse">
             <div className="h-56 rounded-xl border border-kb-border bg-kb-card" />
-            <div className="grid gap-4 xl:grid-cols-12">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 [&>*]:min-w-0">
               <div className="h-96 rounded-xl border border-kb-border bg-kb-card xl:col-span-9" />
               <div className="h-96 rounded-xl border border-kb-border bg-kb-card xl:col-span-3" />
             </div>
@@ -442,6 +466,7 @@ function MatchCentreContent() {
                       loading={insightsLoading}
                       onRefresh={() => void fetchInsights()}
                       lastSyncedAt={match.lastSyncedAt}
+                      inningsSummary={match.inningsSummary}
                     />
                     <PlayerStatsTable match={match} compact />
                   </div>
@@ -468,6 +493,7 @@ function MatchCentreContent() {
                       loading={insightsLoading}
                       onRefresh={() => void fetchInsights()}
                       lastSyncedAt={match.lastSyncedAt}
+                      inningsSummary={match.inningsSummary}
                     />
                     <AskMatchPanel matchId={matchId} lastSyncedAt={match.lastSyncedAt} />
                   </div>
@@ -487,7 +513,7 @@ function MatchCentreContent() {
                       myPredictions={myPredictions}
                       onSubmitted={(p) => setMyPredictions((prev) => [p, ...prev])}
                     />
-                    <div className="grid gap-4 lg:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
                       <LeaderboardPanel entries={leaderboard} />
                       <FanChatPanel
                         matchId={matchId}
@@ -510,7 +536,7 @@ function MatchCentreContent() {
               {/* Right 25% AI & Engagement Sidebar (xl:col-span-3) */}
               <aside
                 aria-label="Match Intelligence & Engagement Sidebar"
-                className="space-y-4 xl:col-span-3"
+                className="min-w-0 space-y-4 xl:col-span-3"
               >
                 <div className="hidden xl:block">
                   <WinProbabilityCard match={match} />

@@ -178,15 +178,17 @@ npm run test:ws-load
 
 ## Feature Completion & Verification Status
 
-- **Implemented & Verified via Vitest/Supertest/Native WS Suite (9 files, 41/41 tests)**: M1 Auth & RBAC, M2 Cricket Engine & Cycles, M3 Native WebSockets (50-client fanout + concurrent replay-to-live transition), M4 Predictions & Leaderboard, M5 Fan Chat & Rate Limit/Moderation, M6 Async Commentary Queue, Grounded Insights & Ask the Match, Phase 1 Real Cricket Provider Adapter (`cricketdata` / `sportmonks` isolated from `demo`), and Phase 3 Security Hardening (`HS256` JWT pinning, bounded IP rate limiting, WS per-IP cap/payload/rate controls, nested XSS stripping).
-- **Production Deployment Guide**: See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md), [Dockerfile](./Dockerfile), and [render.yaml](./render.yaml) for Neon + Render + Docker instructions.
-- **Verified Live Against Neon PostgreSQL + Google Gemini + Unified Gateway (`http://localhost:8080`)**:
-  - Prisma schema validation, `prisma migrate deploy` (`20261225000000_init`), and idempotent `prisma:seed` completed against Neon PostgreSQL 18.7.
+- **Implemented & Verified via Vitest/Supertest/Native WS Suite (9 files, 50/50 tests)**: M1 Auth & RBAC, M2 Continuous T20 Simulator (`demo` always active alongside real matches) & Cricket Engine, M3 Native WebSockets (50-client `< 1s` fanout + zero-race `?since=` replay), M4 Predictions & Leaderboard (separated real vs demo rankings, automated test account filter), M5 Fan Chat & Rate Limit/Gemini Moderation (`422` / `429` / `503`), M6 Async Commentary Queue (idle-viewer quota conservation), Grounded Insights & Ask the Match, Multi-Provider Live Cricket Adapters (`auto` failover across `cricketdata` → `apish` → `sportmonks`), and Phase 3 Security Hardening.
+- **Responsive UI & Multi-Theme**: Dark & Light themes, Live Match Carousel, Interactive Analytics Charts (Win Probability estimate, Worm, Manhattan, Momentum, Wicket Timeline), mobile-first layouts verified at `320px`, `375px`, `390px`, `430px`, `768px`, `1024px`, `1280px`, and `1440px` (`0` overflow failures).
+- **Bonus Features Implemented & Verified**:
+  - **G2 (AI Innings Summary)**: Persists 3 grounded highlights (`Innings.aiSummary`) upon innings completion and broadcasts over `match_state`.
+  - **B1 (Wicket Push Notifications)**: Browser Notification API permission toggle inside **Match Alerts** dispatching wicket notifications on live WebSocket wicket deliveries.
+  - **B2 (Progressive Web App)**: `manifest.webmanifest`, offline Service Worker (`sw.js`) with cached `/api/matches*` scorecard fallback, offline status banner, and automatic online resync.
+  - **B3 (Voice Ask the Match)**: Web Speech API microphone input (`SpeechRecognition`) and optional spoken read-aloud toggle (`SpeechSynthesis`) in the AI Match Assistant backed by the same grounded `/api/matches/:id/ask` pipeline.
+- **Verified Live Against Neon PostgreSQL + Google Gemini + Unified Gateway (`http://127.0.0.1:8080`)**:
   - `npm run test:contracts` (`scripts/contract-smoke.mjs`) passed across all mandatory endpoints.
-  - `npm run test:ws-load` (`scripts/ws-load-test.mjs`) passed with 50 simultaneous WebSocket clients (`8ms` fanout spread) and zero-gap/zero-duplicate `?since=` reconnect replay.
-  - Live E2E check verified frontend SSR routes (`/`, `/auth`, `/matches/demo`), auto-simulator continuity, prediction locking, real-time Gemini moderation (`201` safe / `422` abuse / `429` 10s rate limit / `503` fail-closed on quota exhaustion), persisted Gemini AI commentary, and grounded Q&A with prompt-injection refusal.
-- **Next Deployment Step**: Deploy to Render (via [render.yaml](./render.yaml)) or Vercel + persistent backend host and run `npm run test:contracts` and `npm run test:ws-load` against the public `https://` / `wss://` URL.
-- **Bonus Features (G1, G2, B1–B3)**: Not implemented yet; mandatory M1–M7 features prioritized first.
+  - `npm run test:ws-load` (`scripts/ws-load-test.mjs`) delivered live ball events to `50/50` simultaneous WebSocket clients (`17ms` fanout spread) with ordered, gapless `?since=` reconnect replay.
+- **Production Deployment Guide**: See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md), [Dockerfile](./Dockerfile), and [render.yaml](./render.yaml) for Neon + Render + Docker setup.
 
 ---
 

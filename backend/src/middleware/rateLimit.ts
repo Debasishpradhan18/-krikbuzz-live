@@ -75,7 +75,7 @@ export const askRateLimiter = new SlidingWindowRateLimiter(
 
 // Brute-force & credential stuffing protection on login/signup
 export const authRateLimiter = new SlidingWindowRateLimiter(
-  20,
+  60,
   15 * 60_000,
   'Too many authentication attempts. Please wait 15 minutes and try again.',
 );

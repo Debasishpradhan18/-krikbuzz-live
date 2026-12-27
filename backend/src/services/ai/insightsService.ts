@@ -1,4 +1,6 @@
+import { prisma } from '../../config/db.js';
 import { getVerifiedMatchStats, VerifiedMatchStats } from '../match/matchStatsService.js';
+import { calculateOversString, calculateRunRate } from '../simulator/cricketRules.js';
 import {
   aiQuotaManager,
   containsBannedCricketTerms,
@@ -280,4 +282,131 @@ export async function getMatchInsights(matchId: string): Promise<MatchInsights> 
     insightsResponseCache.set(cacheKey, base, 15_000);
     return base;
   }
+}
+
+const INNINGS_SUMMARY_INSTRUCTION = `You are a concise cricket analyst summarizing a completed innings.
+Output EXACTLY 3 lines (H1, H2, H3) using ONLY the VERIFIED_INNINGS JSON provided.
+Do NOT invent shot types, fielding positions, or numbers absent from the JSON:
+H1: <Team score, overs, run rate, and target/result context>
+H2: <Top batter performance in this innings>
+H3: <Top bowler performance or boundary/wicket summary>`;
+
+export async function generateAndPersistInningsSummary(params: {
+  matchId: string;
+  inningsId: string;
+  inningsNumber: number;
+  resultText: string | null;
+  allowAi?: boolean;
+}): Promise<string[] | null> {
+  const innings = await prisma.innings.findUnique({
+    where: { id: params.inningsId },
+    include: {
+      playerStats: {
+        include: { player: true },
+      },
+    },
+  });
+  if (!innings) return null;
+
+  if (Array.isArray(innings.aiSummary) && innings.aiSummary.length === 3) {
+    return innings.aiSummary as string[];
+  }
+
+  const overs = calculateOversString(innings.legalBalls);
+  const runRate = calculateRunRate(innings.totalRuns, innings.legalBalls);
+  const batters = innings.playerStats
+    .filter((s) => s.player.team === innings.battingTeam && (s.runsScored > 0 || s.ballsFaced > 0))
+    .sort((a, b) => b.runsScored - a.runsScored || a.ballsFaced - b.ballsFaced);
+  const bowlers = innings.playerStats
+    .filter((s) => s.player.team === innings.bowlingTeam && s.ballsBowled > 0)
+    .sort((a, b) => b.wicketsTaken - a.wicketsTaken || a.runsConceded - b.runsConceded);
+
+  const topBat = batters[0];
+  const topBowl = bowlers[0];
+
+  const deterministic: [string, string, string] = [
+    `${innings.battingTeam} finished Innings ${innings.inningsNumber} at ${innings.totalRuns}/${innings.totalWickets} (${overs} overs, RR ${runRate.toFixed(2)})${params.resultText ? ` — ${params.resultText}` : ''}.`,
+    topBat
+      ? `${topBat.player.name} top-scored with ${topBat.runsScored} runs off ${topBat.ballsFaced} balls (${topBat.fours} fours, ${topBat.sixes} sixes).`
+      : `${innings.battingTeam} batters posted ${innings.totalRuns} total runs against ${innings.bowlingTeam}.`,
+    topBowl
+      ? `${topBowl.player.name} led the ${innings.bowlingTeam} attack with ${topBowl.wicketsTaken}/${topBowl.runsConceded} (${calculateOversString(topBowl.ballsBowled)} overs).`
+      : `${innings.bowlingTeam} claimed ${innings.totalWickets} wickets across ${overs} overs.`,
+  ];
+
+  let finalHighlights: string[] = deterministic;
+
+  if (
+    params.allowAi !== false &&
+    isAiConfigured() &&
+    !isAiInCooldown() &&
+    aiQuotaManager.tryConsume('interactive', 'summary')
+  ) {
+    const context = {
+      matchId: params.matchId,
+      inningsNumber: innings.inningsNumber,
+      battingTeam: innings.battingTeam,
+      bowlingTeam: innings.bowlingTeam,
+      runs: innings.totalRuns,
+      wickets: innings.totalWickets,
+      overs,
+      runRate,
+      target: innings.target,
+      resultText: params.resultText,
+      topBatter: topBat
+        ? {
+            name: topBat.player.name,
+            runs: topBat.runsScored,
+            balls: topBat.ballsFaced,
+            fours: topBat.fours,
+            sixes: topBat.sixes,
+          }
+        : null,
+      topBowler: topBowl
+        ? {
+            name: topBowl.player.name,
+            wickets: topBowl.wicketsTaken,
+            runsConceded: topBowl.runsConceded,
+            overs: calculateOversString(topBowl.ballsBowled),
+          }
+        : null,
+    };
+
+    try {
+      const reply = await generateGeminiText({
+        systemInstruction: INNINGS_SUMMARY_INSTRUCTION,
+        prompt: `VERIFIED_INNINGS:\n${JSON.stringify(context)}\n\nOutput H1, H2, and H3:`,
+        timeoutMs: 6000,
+        maxRetries: 1,
+        temperature: 0.1,
+        maxOutputTokens: 200,
+      });
+
+      if (typeof reply === 'string' && !containsBannedCricketTerms(reply)) {
+        const lines = reply
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const parsed = ['H1:', 'H2:', 'H3:'].map((prefix) =>
+          lines.find((l) => l.toUpperCase().startsWith(prefix))?.slice(3).trim() ?? '',
+        );
+        const allowedContext = `${JSON.stringify(context)} ${deterministic.join(' ')}`;
+        if (
+          parsed.every((p) => p.length > 0) &&
+          validateGroundedNumbers(parsed.join(' '), allowedContext)
+        ) {
+          finalHighlights = parsed;
+        }
+      }
+    } catch (err) {
+      recordAiQuotaError(err);
+    }
+  }
+
+  await prisma.innings.update({
+    where: { id: innings.id },
+    data: { aiSummary: finalHighlights },
+  });
+
+  return finalHighlights;
 }

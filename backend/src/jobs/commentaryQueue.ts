@@ -39,6 +39,13 @@ class BoundedCommentaryQueue {
 
   private async processEvent(event: CommittedBallEvent): Promise<void> {
     try {
+      // Conserve daily Gemini quota when nobody is watching the background demo stream
+      if (event.matchId === 'demo' && wsHub.getClientCount('demo') === 0) {
+        const fallbackText = buildFallbackCommentary(event);
+        await this.persistAndBroadcast(event, fallbackText, 'FALLBACK');
+        return;
+      }
+
       const generated = await generateDeliveryCommentary(event);
       await this.persistAndBroadcast(event, generated.text, generated.source);
     } catch (err) {

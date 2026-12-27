@@ -68,6 +68,20 @@ function makeDb() {
       }),
     },
     innings: {
+      findUnique: vi.fn(async ({ where }: any) => {
+        const inn = state.innings.get(where.id);
+        if (!inn) return null;
+        const allPlayers = Array.from(state.players.values());
+        return {
+          ...inn,
+          playerStats: Array.from(state.playerStats.values())
+            .filter((s) => s.inningsId === inn.id)
+            .map((s) => ({
+              ...s,
+              player: allPlayers.find((p) => p.id === s.playerId),
+            })),
+        };
+      }),
       findFirst: vi.fn(async ({ where }: any) =>
         Array.from(state.innings.values()).find(
           (i) =>
@@ -256,6 +270,7 @@ import {
 } from '../src/services/ai/aiCacheAndQuota.js';
 import { REFUSAL_MESSAGE } from '../src/services/ai/askMatchService.js';
 import { generateDeliveryCommentary } from '../src/services/ai/commentaryService.js';
+import { generateAndPersistInningsSummary } from '../src/services/ai/insightsService.js';
 import { ensureDemoMatchExists } from '../src/services/simulator/matchBootstrap.js';
 import {
   clearSimulationHooks,
@@ -538,5 +553,33 @@ describe('M6 — AI Commentary & Grounded Ask the Match', () => {
     expect(projRes.status).toBe(200);
     expect(projRes.body.meta.intent).toBe('PROJECTED_SCORE');
     expect(projRes.body.answer).toMatch(/Estimate/i);
+  });
+
+  it('generates and persists exactly 3 grounded highlights on innings completion (G2)', async () => {
+    await simulateNextBall('demo', {
+      runs: 6,
+      extras: 0,
+      extraType: 'NONE',
+      isWicket: false,
+      wicketType: 'NONE',
+      isLegal: true,
+    });
+    const innings = Array.from(state.innings.values())[0];
+
+    // Hallucinated number from LLM must fall back to verified 3-highlight summary
+    mockGenerateText.mockResolvedValueOnce(
+      'H1: India scored 999 runs.\nH2: Top batter scored 500.\nH3: Bowler took 9 wickets.',
+    );
+    const highlights = await generateAndPersistInningsSummary({
+      matchId: 'demo',
+      inningsId: innings.id,
+      inningsNumber: 1,
+      resultText: 'India posted 6/0',
+      allowAi: true,
+    });
+
+    expect(highlights).toHaveLength(3);
+    expect(highlights?.[0]).toContain('6/0');
+    expect((state.innings.get(innings.id) as any).aiSummary).toEqual(highlights);
   });
 });

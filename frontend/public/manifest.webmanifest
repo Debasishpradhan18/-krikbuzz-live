@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "Krikbuzz Live — Cricket Match Centre",
+  "short_name": "Krikbuzz Live",
+  "description": "AI-Powered Real-Time Cricket Intelligence and Fan Engagement Platform.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#060F1D",
+  "theme_color": "#00E676",
+  "categories": ["sports", "news"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

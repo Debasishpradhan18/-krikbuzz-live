@@ -672,7 +672,7 @@ class CricketIngestionService {
       fallbackActive: selection.fallbackActive,
       fallbackReason: selection.fallbackReason,
       mode: candidates.length > 0 ? 'real_api_with_demo_sandbox' : 'demo_only',
-      autoSimulatorEnabled: candidates.length === 0 && !env.DISABLE_AUTO_SIMULATOR,
+      autoSimulatorEnabled: !env.DISABLE_AUTO_SIMULATOR,
       quotaExhausted,
       pollMode: selection.selected
         ? this.getProviderPollMode(selection.selected, this.getOrInitState(selection.selected.name))

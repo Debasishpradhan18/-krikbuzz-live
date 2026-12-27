@@ -53,15 +53,18 @@ Configure these secrets in your hosting provider dashboard (Render Environment G
 
 ### Optional Real-Time Cricket Provider Variables
 
-Leave `CRICKET_API_PROVIDER=none` to run cleanly in Demo Simulator mode, or enable live external matches alongside isolated from `id: "demo"`:
+Leave `CRICKET_API_PROVIDER=none` to run Demo Simulator mode only, or enable live external matches isolated from `id: "demo"` (recommended `auto` failover across `cricketdata` → `apish`):
 
 | Variable | Values | Notes |
 |---|---|---|
-| `CRICKET_API_PROVIDER` | `none` \| `cricketdata` \| `sportmonks` | Provider adapter selector |
-| `CRICKET_API_KEY` | API key string | Used when `CRICKET_API_PROVIDER=cricketdata` |
+| `CRICKET_API_PROVIDER` | `none` \| `auto` \| `cricketdata` \| `apish` \| `sportmonks` | Multi-provider adapter selector with automatic failover |
+| `CRICKET_API_KEY` | API key string | Used for CricketData.org |
+| `APISH_API_KEY` | API key string | Used for API.SH automatic fallback/live feed |
+| `APISH_POLL_INTERVAL_MS` | `60000` | Background polling cadence for API.SH |
+| `APISH_MONTHLY_CREDIT_LIMIT` | `900` | Credit cap guard to prevent exhaustion |
 | `SPORTMONKS_API_TOKEN` | API token string | Used when `CRICKET_API_PROVIDER=sportmonks` |
 | `CRICKET_POLL_INTERVAL_MS` | `45000` | Minimum 15,000 ms polling cadence |
-| `CRICKET_DAILY_HIT_LIMIT` | `90` | Hard daily request cap (safely under CricketData.org 100 req/day free tier) |
+| `CRICKET_DAILY_HIT_LIMIT` | `90` | Hard daily request budget cap (safely under CricketData.org 100 req/day free tier) |
 
 ---
 

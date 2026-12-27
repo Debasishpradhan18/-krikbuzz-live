@@ -19,7 +19,11 @@ interface UseMatchSocketOptions {
   onCommentary: (commentary: CommentaryEvent) => void;
   onLeaderboard: (leaderboard: LeaderboardEntry[], settledOver: number) => void;
   onChat: (message: ChatMessageItem) => void;
-  onMatchState?: (payload: { snapshot?: MatchSummary | null; resultText?: string | null }) => void;
+  onMatchState?: (payload: {
+    snapshot?: MatchSummary | null;
+    resultText?: string | null;
+    inningsSummary?: { inningsNumber: number; highlights: string[] } | null;
+  }) => void;
   onResyncSnapshot: () => void;
 }
 
@@ -147,10 +151,11 @@ export function useMatchSocket({
 
         if (msg.type === 'match_state') {
           setLastUpdatedAt(new Date().toISOString());
-          if (msg.snapshot && callbacksRef.current.onMatchState) {
+          if ((msg.snapshot || msg.inningsSummary) && callbacksRef.current.onMatchState) {
             callbacksRef.current.onMatchState({
-              snapshot: msg.snapshot as MatchSummary,
+              snapshot: (msg.snapshot as MatchSummary) ?? null,
               resultText: msg.resultText ?? null,
+              inningsSummary: msg.inningsSummary ?? null,
             });
           } else {
             callbacksRef.current.onResyncSnapshot();

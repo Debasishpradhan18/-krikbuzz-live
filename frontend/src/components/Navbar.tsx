@@ -7,6 +7,7 @@ import {
   Activity,
   BarChart3,
   Bell,
+  BellRing,
   Calendar,
   ChevronDown,
   FlaskConical,
@@ -70,6 +71,35 @@ export function Navbar({ wsStatus }: NavbarProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [pushPerm, setPushPerm] = useState<'default' | 'granted' | 'denied' | 'unsupported'>('default');
+  const [pushEnabled, setPushEnabled] = useState(true);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (typeof Notification === 'undefined') {
+      setPushPerm('unsupported');
+      return;
+    }
+    setPushPerm(Notification.permission);
+    setPushEnabled(window.localStorage.getItem('krikbuzz_wicket_push') !== 'false');
+  }, []);
+
+  const handleToggleWicketPush = async () => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return;
+    if (Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      setPushPerm(perm);
+      const on = perm === 'granted';
+      setPushEnabled(on);
+      window.localStorage.setItem('krikbuzz_wicket_push', on ? 'true' : 'false');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      const next = !pushEnabled;
+      setPushEnabled(next);
+      window.localStorage.setItem('krikbuzz_wicket_push', next ? 'true' : 'false');
+    }
+  };
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -162,10 +192,10 @@ export function Navbar({ wsStatus }: NavbarProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-50 border-b border-kb-border bg-kb-surface/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5">
+      <header className="sticky top-0 z-50 w-full border-b border-kb-border bg-kb-surface/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-1.5 px-2.5 sm:gap-2 sm:px-5">
           {/* Left: Brand Logo */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 min-w-0 sm:gap-3">
             <Link
               href="/"
               className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan"
@@ -177,7 +207,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
           {/* Center: Desktop Primary Destinations */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden items-center gap-0.5 lg:flex xl:gap-1"
+            className="hidden items-center gap-0.5 xl:flex 2xl:gap-1"
           >
             {NAV_LINKS.map((item) => {
               const active = isActiveHref(item.href);
@@ -186,7 +216,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
                   key={item.href}
                   href={item.href}
                   className={cn(
-                    'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan xl:px-3',
+                    'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan 2xl:px-3',
                     active
                       ? 'bg-kb-elevated text-kb-green border border-kb-green/35'
                       : 'text-kb-muted hover:bg-kb-elevated/60 hover:text-kb-text',
@@ -214,11 +244,11 @@ export function Navbar({ wsStatus }: NavbarProps) {
           </nav>
 
           {/* Right: Utilities & Profile */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0 sm:gap-1.5">
             {wsStatus && (
               <span
                 className={cn(
-                  'hidden items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium xl:inline-flex',
+                  'hidden items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium min-[1400px]:inline-flex',
                   wsStatus === 'live'
                     ? 'border-kb-live/40 bg-kb-live/10 text-kb-live'
                     : wsStatus === 'reconnecting' || wsStatus === 'synchronizing'
@@ -256,7 +286,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
                 setProfileOpen(false);
               }}
               aria-label="Search matches, teams, and series"
-              className="gap-1.5 border border-kb-border bg-kb-card/60 px-2.5 text-kb-muted hover:text-kb-text"
+              className="h-8 gap-1.5 border border-kb-border bg-kb-card/60 px-2 sm:px-2.5 text-kb-muted hover:text-kb-text"
             >
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline text-xs">Search</span>
@@ -285,17 +315,52 @@ export function Navbar({ wsStatus }: NavbarProps) {
               </Button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-xl border border-kb-border bg-kb-surface p-3 shadow-xl z-50">
-                  <div className="mb-2 flex items-center justify-between border-b border-kb-border pb-2">
+                <div
+                  role="region"
+                  aria-label="Match Alerts"
+                  className="fixed left-3 right-3 top-[60px] z-50 mx-auto w-[calc(100vw-24px)] max-w-[360px] rounded-xl border border-kb-border bg-kb-surface p-3 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mx-0 sm:mt-2 sm:w-80 sm:max-w-none"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2 border-b border-kb-border pb-2">
                     <span className="text-xs font-semibold text-kb-text">Match Alerts</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-kb-muted hover:text-kb-text"
-                      aria-label="Close alerts"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {pushPerm !== 'unsupported' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleWicketPush()}
+                          disabled={pushPerm === 'denied'}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors',
+                            pushPerm === 'granted' && pushEnabled
+                              ? 'border-kb-green/45 bg-kb-green/15 text-kb-green'
+                              : pushPerm === 'denied'
+                                ? 'border-kb-border text-kb-muted opacity-60'
+                                : 'border-kb-border bg-kb-card text-kb-muted hover:border-kb-cyan hover:text-kb-text',
+                          )}
+                          title={
+                            pushPerm === 'denied'
+                              ? 'Notifications blocked in browser settings'
+                              : 'Toggle browser push notifications for wickets'
+                          }
+                        >
+                          <BellRing className="h-2.5 w-2.5" aria-hidden="true" />
+                          {pushPerm === 'granted'
+                            ? pushEnabled
+                              ? 'Wicket Push On'
+                              : 'Push Paused'
+                            : pushPerm === 'denied'
+                              ? 'Blocked'
+                              : 'Enable Push'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        className="text-kb-muted hover:text-kb-text"
+                        aria-label="Close alerts"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                   {notifications.length === 0 ? (
                     <p className="py-4 text-center text-xs text-kb-muted">
@@ -372,7 +437,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
               )}
 
               {profileOpen && user && (
-                <div className="absolute right-0 mt-2 w-56 rounded-xl border border-kb-border bg-kb-surface p-2 shadow-xl z-50">
+                <div className="fixed left-3 right-3 top-[60px] z-50 mx-auto w-[calc(100vw-24px)] max-w-[320px] rounded-xl border border-kb-border bg-kb-surface p-2 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mx-0 sm:mt-2 sm:w-56 sm:max-w-none">
                   <div className="border-b border-kb-border px-2.5 py-2 mb-1">
                     <p className="text-xs font-semibold text-kb-text truncate">{user.name}</p>
                     <p className="text-[11px] text-kb-muted truncate">{user.email}</p>
@@ -428,7 +493,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
             <Button
               variant="ghost"
               size="icon"
-              className="h-8 w-8 lg:hidden border border-kb-border"
+              className="h-8 w-8 xl:hidden border border-kb-border"
               onClick={() => setMobileOpen((prev) => !prev)}
               aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
               aria-expanded={mobileOpen}
@@ -440,7 +505,7 @@ export function Navbar({ wsStatus }: NavbarProps) {
 
         {/* Mobile Drawer */}
         {mobileOpen && (
-          <div className="border-t border-kb-border bg-kb-surface px-3 py-3 lg:hidden">
+          <div className="border-t border-kb-border bg-kb-surface px-3 py-3 xl:hidden">
             <div className="grid grid-cols-2 gap-1.5">
               {NAV_LINKS.map((item) => {
                 const active = isActiveHref(item.href);
@@ -450,33 +515,33 @@ export function Navbar({ wsStatus }: NavbarProps) {
                     href={item.href}
                     onClick={() => setMobileOpen(false)}
                     className={cn(
-                      'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium',
+                      'flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium',
                       active
                         ? 'border-kb-green/40 bg-kb-elevated text-kb-green'
                         : 'border-kb-border/60 bg-kb-card text-kb-text',
                     )}
                   >
                     <item.icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{item.label}</span>
+                    <span className="truncate">{item.label}</span>
                   </Link>
                 );
               })}
               <Link
                 href="/matches/demo"
                 onClick={() => setMobileOpen(false)}
-                className="flex items-center gap-2 rounded-lg border border-kb-warning/35 bg-kb-card px-3 py-2 text-xs font-medium text-kb-warning"
+                className="flex min-w-0 items-center gap-2 rounded-lg border border-kb-warning/35 bg-kb-card px-2.5 py-2 text-xs font-medium text-kb-warning"
               >
                 <FlaskConical className="h-3.5 w-3.5 shrink-0" />
-                <span>Demo Sandbox</span>
+                <span className="truncate">Demo Sandbox</span>
               </Link>
               {user?.role === 'admin' && (
                 <Link
                   href="/admin"
                   onClick={() => setMobileOpen(false)}
-                  className="flex items-center gap-2 rounded-lg border border-kb-warning/35 bg-kb-card px-3 py-2 text-xs font-medium text-kb-warning"
+                  className="flex min-w-0 items-center gap-2 rounded-lg border border-kb-warning/35 bg-kb-card px-2.5 py-2 text-xs font-medium text-kb-warning"
                 >
                   <Shield className="h-3.5 w-3.5 shrink-0" />
-                  <span>Admin Panel</span>
+                  <span className="truncate">Admin Panel</span>
                 </Link>
               )}
             </div>
@@ -526,11 +591,11 @@ export function Navbar({ wsStatus }: NavbarProps) {
           role="dialog"
           aria-modal="true"
           aria-label="Search cricket matches"
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-16 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-3 pt-16 backdrop-blur-sm sm:p-4"
           onClick={() => setSearchOpen(false)}
         >
           <div
-            className="w-full max-w-xl rounded-2xl border border-kb-border bg-kb-surface p-3 shadow-2xl"
+            className="w-[calc(100vw-24px)] max-w-xl rounded-2xl border border-kb-border bg-kb-surface p-3 shadow-2xl sm:w-full"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-2 rounded-xl border border-kb-border bg-kb-card px-3">

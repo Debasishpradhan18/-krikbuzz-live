@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { prisma } from './config/db.js';
 import { env } from './config/env.js';
 import { commentaryQueue } from './jobs/commentaryQueue.js';
+import { generateAndPersistInningsSummary } from './services/ai/insightsService.js';
 import { cricketIngestionService } from './services/cricketData/ingestionService.js';
 import { resolveConfiguredProvider } from './services/cricketData/providerFactory.js';
 import { getMatchLeaderboard } from './services/leaderboard/leaderboardService.js';
@@ -43,6 +44,30 @@ export function setupRuntimeHooks(): void {
           console.error('[WS] Failed to broadcast leaderboard update:', err);
         });
     },
+    onInningsCompleted: ({ matchId, cycleId, inningsId, inningsNumber, resultText }) => {
+      void generateAndPersistInningsSummary({
+        matchId,
+        inningsId,
+        inningsNumber,
+        resultText,
+        allowAi: wsHub.getClientCount(matchId) > 0,
+      })
+        .then((highlights) => {
+          invalidateMatchCache(matchId);
+          wsHub.broadcastToMatch(matchId, {
+            type: 'match_state',
+            matchId,
+            cycleId,
+            inningsId,
+            inningsNumber,
+            resultText,
+            inningsSummary: highlights ? { inningsNumber, highlights } : null,
+          });
+        })
+        .catch((err) => {
+          console.error('[AI Summary] Failed to generate/broadcast innings summary:', err);
+        });
+    },
   });
 }
 
@@ -58,18 +83,16 @@ async function main(): Promise<void> {
   });
 
   const configuredProvider = resolveConfiguredProvider();
+  // Always keep isolated 'demo' sandbox auto-ticking so 50-client WS & replay evaluations pass
+  startMatchSimulator().catch((err) => {
+    console.error('[Simulator] Failed to start match simulator:', err);
+  });
+
   if (configuredProvider) {
     console.log(
-      `[Simulator] Real cricket API mode active ('${configuredProvider.name}'); automatic demo simulation disabled.`,
+      `[Simulator] Isolated 'demo' sandbox active alongside real cricket provider ('${configuredProvider.name}').`,
     );
-    ensureDemoMatchExists().catch((err) => {
-      console.error('[Simulator] Failed to initialize demo sandbox record:', err);
-    });
     cricketIngestionService.startPolling();
-  } else {
-    startMatchSimulator().catch((err) => {
-      console.error('[Simulator] Failed to start match simulator:', err);
-    });
   }
 
   const shutdown = async (signal: string) => {

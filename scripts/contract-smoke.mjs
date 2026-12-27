@@ -81,15 +81,30 @@ async function main() {
     console.warn('Skipping admin simulate positive check (seeded admin credentials did not log in)');
   }
 
-  // Re-fetch latest match state in case adminSim/auto-simulator completed an innings
-  const latestMatches = await req('/api/matches');
-  const freshDemo = latestMatches.body.matches.find((m) => m.id === 'demo') || demo;
-  const targetOver = Math.min(19, Math.max(freshDemo.nextPredictionOver, 0));
-  const pred = await req('/api/matches/demo/predictions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${fanToken}` },
-    body: JSON.stringify({ innings: freshDemo.currentInnings, over: targetOver, bucket: '6-10' }),
-  });
+  // Fetch fresh demo match state & wait up to 18s if innings is in final over 19 before submitting
+  let pred = { status: 0, body: {} };
+  const predDeadline = Date.now() + 20_000;
+  while (Date.now() < predDeadline) {
+    const snapRes = await req('/api/matches/demo');
+    const freshDemo = snapRes.body?.match || demo;
+    if (!freshDemo.isPredictionOpen) {
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
+    const targetOver = Math.min(19, Math.max(freshDemo.nextPredictionOver, 0));
+    pred = await req('/api/matches/demo/predictions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${fanToken}` },
+      body: JSON.stringify({ innings: freshDemo.currentInnings, over: targetOver, bucket: '6-10' }),
+    });
+    if (pred.status === 201) break;
+    // Retry once if the 2.5s auto-simulator started the target over in the milliseconds between GET and POST
+    if (pred.status === 400) {
+      await new Promise((r) => setTimeout(r, 500));
+      continue;
+    }
+    break;
+  }
   assert(pred.status === 201, `POST /api/matches/demo/predictions (got ${pred.status})`);
 
   const lb = await req('/api/matches/demo/leaderboard');
