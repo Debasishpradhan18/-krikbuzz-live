@@ -27,12 +27,12 @@ const envSchema = z.object({
   ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),
   ADMIN_PASSWORD: z
     .string()
-    .min(6)
+    .optional()
     .default(process.env.NODE_ENV === 'test' ? 'TestAdminPass_Only!' : ''),
   DEMO_FAN_EMAIL: z.string().email().default('fan@krikbuzz.live'),
   DEMO_FAN_PASSWORD: z
     .string()
-    .min(6)
+    .optional()
     .default(process.env.NODE_ENV === 'test' ? 'TestFanPass_Only!' : ''),
   CRICKET_API_PROVIDER: z
     .enum(['none', 'auto', 'cricketdata', 'apish', 'sportmonks'])

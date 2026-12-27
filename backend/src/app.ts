@@ -24,9 +24,15 @@ export function createApp(): Express {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  const allowedOrigins = env.FRONTEND_URL.split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  const allowedOrigins = Array.from(
+    new Set(
+      [
+        ...env.FRONTEND_URL.split(',').map((origin) => origin.trim()),
+        process.env.RENDER_EXTERNAL_URL?.trim(),
+        process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}` : undefined,
+      ].filter((o): o is string => Boolean(o)),
+    ),
+  );
 
   app.use(
     helmet({

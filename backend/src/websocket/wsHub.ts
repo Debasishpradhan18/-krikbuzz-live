@@ -159,9 +159,15 @@ export class MatchWebSocketHub {
   }
 
   public attach(server: HttpServer): void {
-    const allowedOrigins = env.FRONTEND_URL.split(',')
-      .map((o) => o.trim())
-      .filter(Boolean);
+    const allowedOrigins = Array.from(
+      new Set(
+        [
+          ...env.FRONTEND_URL.split(',').map((o) => o.trim()),
+          process.env.RENDER_EXTERNAL_URL?.trim(),
+          process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}` : undefined,
+        ].filter((o): o is string => Boolean(o)),
+      ),
+    );
 
     server.on('upgrade', (request, socket, head) => {
       try {
