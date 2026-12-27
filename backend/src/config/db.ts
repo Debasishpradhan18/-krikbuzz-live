@@ -57,7 +57,7 @@ export function isTransientDbError(err: unknown): boolean {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return /Can't reach database server|Error in PostgreSQL connection|kind:\s*Closed|ECONNRESET|ETIMEDOUT|EPIPE|Connection terminated|Unable to start a transaction|socket hang up/i.test(
+  return /Can't reach database server|Error in PostgreSQL connection|Server has closed the connection|ConnectionReset|forcibly closed|10054|kind:\s*Closed|ECONNRESET|ETIMEDOUT|EPIPE|Connection terminated|Unable to start a transaction|socket hang up|DB_OPERATION_TIMEOUT/i.test(
     msg,
   );
 }
@@ -68,15 +68,24 @@ export function isTransientDbError(err: unknown): boolean {
  */
 export async function withDbRetry<T>(
   operation: () => Promise<T>,
-  options: { maxAttempts?: number; label?: string } = {},
+  options: { maxAttempts?: number; label?: string; timeoutMs?: number } = {},
 ): Promise<T> {
   const maxAttempts = options.maxAttempts ?? 3;
+  const timeoutMs = options.timeoutMs ?? (env.NODE_ENV === 'test' ? 0 : 12_000);
   let lastErr: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const t0 = performance.now();
     try {
-      const res = await operation();
+      const res =
+        timeoutMs > 0
+          ? await Promise.race([
+              operation(),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('DB_OPERATION_TIMEOUT')), timeoutMs),
+              ),
+            ])
+          : await operation();
       dbMetrics.lastHealthyAt = new Date().toISOString();
       dbMetrics.lastLatencyMs = Math.round(performance.now() - t0);
       return res;

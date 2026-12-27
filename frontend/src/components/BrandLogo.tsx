@@ -11,11 +11,11 @@ export function BrandLogo({
   className?: string;
 }) {
   return (
-    <div className={cn('inline-flex items-center gap-2.5 select-none', className)}>
-      <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-kb-green/40 bg-kb-elevated shadow-sm">
+    <div className={cn('inline-flex items-center gap-1.5 sm:gap-2.5 select-none', className)}>
+      <div className="relative flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg sm:rounded-xl border border-kb-green/40 bg-kb-elevated shadow-sm">
         <svg
           viewBox="0 0 36 36"
-          className="h-6 w-6"
+          className="h-5 w-5 sm:h-6 sm:w-6"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           aria-hidden="true"
@@ -38,11 +38,11 @@ export function BrandLogo({
       </div>
       {!compact && (
         <div className="flex flex-col leading-none">
-          <div className="flex items-center gap-1.5">
-            <span className="font-score text-lg font-extrabold tracking-wide text-kb-text sm:text-xl">
+          <div className="flex items-center gap-1 sm:gap-1.5">
+            <span className="font-score text-base font-extrabold tracking-wide text-kb-text sm:text-xl">
               KRIKBUZZ
             </span>
-            <span className="rounded bg-kb-green/15 px-1.5 py-0.5 font-score text-[11px] font-bold tracking-wider text-kb-green border border-kb-green/30">
+            <span className="rounded bg-kb-green/15 px-1 sm:px-1.5 py-0.5 font-score text-[10px] sm:text-[11px] font-bold tracking-wider text-kb-green border border-kb-green/30">
               LIVE
             </span>
           </div>

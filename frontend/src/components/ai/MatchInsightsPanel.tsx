@@ -17,6 +17,7 @@ interface MatchInsightsPanelProps {
   onRefresh?: () => void;
   refreshTrigger?: number;
   lastSyncedAt?: string | null;
+  inningsSummary?: { inningsNumber: number; highlights: string[] } | null;
   matchStatus?: string;
   battingTeam?: string;
   scoreRuns?: number;
@@ -30,6 +31,7 @@ export function MatchInsightsPanel({
   onRefresh,
   refreshTrigger,
   lastSyncedAt,
+  inningsSummary,
 }: MatchInsightsPanelProps) {
   const [localInsights, setLocalInsights] = useState<MatchInsights | null>(null);
   const [localLoading, setLocalLoading] = useState(false);
@@ -139,7 +141,7 @@ export function MatchInsightsPanel({
               )}
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
               <div className="rounded-xl border border-kb-border bg-kb-surface p-3">
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-kb-green">
                   Key Batting Performer
@@ -210,6 +212,27 @@ export function MatchInsightsPanel({
                   {insights.highlights.map((h, i) => (
                     <li key={i} className="flex items-start gap-2">
                       <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-kb-green" />
+                      <span>{h}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {inningsSummary && inningsSummary.highlights.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-kb-green/35 bg-kb-green/5 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-kb-green">
+                    Innings {inningsSummary.inningsNumber} AI Completion Summary
+                  </p>
+                  <Badge variant="success" className="px-1.5 py-0 text-[9px]">
+                    3 Grounded Highlights
+                  </Badge>
+                </div>
+                <ul className="space-y-1 text-xs text-kb-text">
+                  {inningsSummary.highlights.slice(0, 3).map((h, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-kb-cyan" />
                       <span>{h}</span>
                     </li>
                   ))}

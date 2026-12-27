@@ -37,17 +37,17 @@ export function MatchCard({ match }: { match: MatchSummary }) {
   return (
     <Link
       href={`/matches/${encodeURIComponent(match.id)}`}
-      className="group block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan rounded-xl"
+      className="group block w-full min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan rounded-xl"
     >
       <Card
         className={cn(
-          'flex h-full flex-col justify-between p-4 transition-all group-hover:border-kb-green/60 group-hover:bg-kb-elevated/40',
+          'flex h-full w-full min-w-0 flex-col justify-between overflow-hidden p-3.5 sm:p-4 transition-all group-hover:border-kb-green/60 group-hover:bg-kb-elevated/40',
           isDemo && 'border-kb-warning/40',
         )}
       >
         {/* Top bar */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex items-start justify-between gap-2 min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="rounded bg-kb-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-kb-cyan border border-kb-border">
                 {(match.matchType ?? 'T20').toUpperCase()}

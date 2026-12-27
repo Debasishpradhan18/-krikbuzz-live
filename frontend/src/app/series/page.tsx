@@ -59,7 +59,7 @@ export default function SeriesPage() {
         </div>
 
         {loading ? (
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 [&>*]:min-w-0">
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-44 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
             ))}
@@ -87,7 +87,7 @@ export default function SeriesPage() {
                     Open Featured Match <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
                   {group.matches.map((m) => (
                     <MatchCard key={m.id} match={m} />
                   ))}

@@ -150,13 +150,13 @@ export function PredictionPanel({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setSelectedBucket(b.value)}
-                    className={`rounded-xl border p-2.5 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan ${
+                    className={`rounded-xl border p-2 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan sm:p-2.5 ${
                       active
                         ? 'border-kb-green bg-kb-green/15 text-kb-text'
                         : 'border-kb-border bg-kb-surface text-kb-muted hover:border-kb-cyan/60 hover:text-kb-text'
                     }`}
                   >
-                    <p className="font-score text-base font-bold tabular-nums">{b.label}</p>
+                    <p className="font-score text-sm font-bold tabular-nums sm:text-base">{b.label}</p>
                     <p className="mt-0.5 text-[10px] opacity-80">{b.sub}</p>
                   </button>
                 );

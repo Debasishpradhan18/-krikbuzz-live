@@ -73,7 +73,7 @@ export default function TeamsPage() {
         </div>
 
         {loading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <div key={i} className="h-36 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
             ))}
@@ -83,9 +83,9 @@ export default function TeamsPage() {
             No real team fixtures synced yet. Visit the Demo Sandbox or refresh matches on Home.
           </Card>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
             {teams.map((t) => (
-              <Card key={t.name} className="p-4 space-y-3">
+              <Card key={t.name} className="w-full min-w-0 overflow-hidden p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <TeamBadge name={t.name} logoUrl={t.logo} size="md" />

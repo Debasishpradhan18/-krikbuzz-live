@@ -190,7 +190,7 @@ export function MatchListExplorer({
 
         {/* Compact Featured Live Match Spotlight */}
         {featuredMatch && defaultFilter === 'all' && !query && (
-          <Card className="border-kb-green/35 bg-gradient-to-r from-kb-card via-kb-card to-kb-elevated/60 p-4 sm:p-5">
+          <Card className="min-w-0 overflow-hidden border-kb-green/35 bg-gradient-to-r from-kb-card via-kb-card to-kb-elevated/60 p-4 sm:p-5">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div className="space-y-2 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -261,8 +261,8 @@ export function MatchListExplorer({
         )}
 
         {/* Filters + Search Toolbar */}
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-1.5 overflow-x-auto kb-scroll-thin pb-1">
+        <div className="flex min-w-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto kb-scroll-thin pb-1">
             {FILTER_TABS.map((t) => (
               <button
                 key={t.id}
@@ -297,7 +297,7 @@ export function MatchListExplorer({
 
         {/* Real Matches Grouped by Series */}
         {loading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <div
                 key={i}
@@ -348,7 +348,7 @@ export function MatchListExplorer({
                     {sec.badge}
                   </span>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
                   {sec.list.map((m) => (
                     <MatchCard key={m.id} match={m} />
                   ))}
@@ -373,9 +373,9 @@ export function MatchListExplorer({
                 Guaranteed continuous ball-by-ball stream for WebSocket replay, prediction & AI testing. Never mixed with real scores.
               </p>
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
               <MatchCard match={demoMatch} />
-              <Card className="p-4 flex flex-col justify-between border-dashed border-kb-border bg-kb-surface/50 sm:col-span-1 lg:col-span-2">
+              <Card className="min-w-0 overflow-hidden p-4 flex flex-col justify-between border-dashed border-kb-border bg-kb-surface/50 sm:col-span-1 lg:col-span-2">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-semibold text-kb-text">
                     <Trophy className="h-4 w-4 text-kb-green" />

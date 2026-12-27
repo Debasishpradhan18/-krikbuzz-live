@@ -129,7 +129,7 @@ export default function PredictionsHubPage() {
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-kb-muted">
                     Recent Personal Predictions
                   </p>
-                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
                     {personal.history.slice(0, 6).map((h) => (
                       <div
                         key={h.id}
@@ -164,11 +164,11 @@ export default function PredictionsHubPage() {
           </Card>
         )}
 
-        <div className="grid gap-5 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 [&>*]:min-w-0">
           {/* Separated Real vs Demo Rankings */}
-          <Card className="lg:col-span-8">
+          <Card className="lg:col-span-8 min-w-0">
             <CardHeader className="flex-col gap-3 space-y-0 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <CardTitle>
                   {lbTab === 'real' ? 'Real-Match Fan Rankings' : 'Demo Sandbox Rankings'}
                 </CardTitle>
@@ -177,12 +177,12 @@ export default function PredictionsHubPage() {
                 </Badge>
               </div>
 
-              <div className="inline-flex rounded-xl border border-kb-border bg-kb-surface p-1 text-xs">
+              <div className="inline-flex max-w-full flex-wrap rounded-xl border border-kb-border bg-kb-surface p-1 text-xs">
                 <button
                   type="button"
                   onClick={() => setLbTab('real')}
                   className={cn(
-                    'rounded-lg px-3 py-1.5 font-medium transition-colors',
+                    'rounded-lg px-2.5 py-1.5 font-medium transition-colors sm:px-3',
                     lbTab === 'real'
                       ? 'bg-kb-green text-kb-green-ink font-semibold'
                       : 'text-kb-muted hover:text-kb-text',
@@ -194,7 +194,7 @@ export default function PredictionsHubPage() {
                   type="button"
                   onClick={() => setLbTab('demo')}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition-colors',
+                    'inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium transition-colors sm:px-3',
                     lbTab === 'demo'
                       ? 'bg-kb-elevated text-kb-warning font-semibold'
                       : 'text-kb-muted hover:text-kb-text',
@@ -267,7 +267,7 @@ export default function PredictionsHubPage() {
           </Card>
 
           {/* Renamed: Live Prediction Challenges */}
-          <Card className="lg:col-span-4">
+          <Card className="lg:col-span-4 min-w-0">
             <CardHeader>
               <CardTitle>Live Prediction Challenges</CardTitle>
             </CardHeader>

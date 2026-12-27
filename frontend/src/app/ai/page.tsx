@@ -60,7 +60,7 @@ export default function AiAssistantHubPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto">
             <label htmlFor="ai-match-select" className="text-xs font-medium text-kb-muted">
               Target Match:
             </label>
@@ -68,7 +68,7 @@ export default function AiAssistantHubPage() {
               id="ai-match-select"
               value={selectedId}
               onChange={(e) => setSelectedId(e.target.value)}
-              className="h-9 rounded-lg border border-kb-border bg-kb-card px-3 text-xs text-kb-text focus:outline-none focus:ring-2 focus:ring-kb-cyan"
+              className="h-9 w-full min-w-0 max-w-full rounded-lg border border-kb-border bg-kb-card px-3 text-xs text-kb-text focus:outline-none focus:ring-2 focus:ring-kb-cyan sm:w-auto sm:max-w-[260px]"
             >
               {matches.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -87,12 +87,12 @@ export default function AiAssistantHubPage() {
         </div>
 
         {!selectedId ? (
-          <div className="grid gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 [&>*]:min-w-0">
             <div className="h-80 animate-pulse rounded-xl border border-kb-border bg-kb-card lg:col-span-6" />
             <div className="h-80 animate-pulse rounded-xl border border-kb-border bg-kb-card lg:col-span-6" />
           </div>
         ) : (
-          <div className="grid gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 [&>*]:min-w-0">
             <div className="lg:col-span-6">
               <MatchInsightsPanel
                 matchId={selectedId}

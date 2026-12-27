@@ -133,8 +133,8 @@ export default function StatsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-kb-border bg-kb-card p-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
+            <div className="inline-flex max-w-full flex-wrap rounded-lg border border-kb-border bg-kb-card p-1 text-xs">
               {(['ALL', 'T20', 'ODI', 'TEST'] as const).map((fmt) => (
                 <button
                   key={fmt}
@@ -158,13 +158,13 @@ export default function StatsPage() {
         </div>
 
         {loading ? (
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 [&>*]:min-w-0">
             <div className="h-64 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
             <div className="h-64 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
           </div>
         ) : (
-          <div className="grid gap-5 lg:grid-cols-2">
-            <Card>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 [&>*]:min-w-0">
+            <Card className="min-w-0">
               <CardHeader className="flex-row items-center justify-between space-y-0">
                 <CardTitle>Top Batting Performances ({formatFilter})</CardTitle>
                 <Badge variant="success">Runs</Badge>
@@ -215,7 +215,7 @@ export default function StatsPage() {
               </CardContent>
             </Card>
 
-            <Card>
+            <Card className="min-w-0">
               <CardHeader className="flex-row items-center justify-between space-y-0">
                 <CardTitle>Top Bowling Figures ({formatFilter})</CardTitle>
                 <Badge variant="info">Wickets</Badge>

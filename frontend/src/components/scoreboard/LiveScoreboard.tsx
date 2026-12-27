@@ -160,7 +160,7 @@ export function LiveScoreboard({
         }}
       />
 
-      <div className="p-4 sm:p-5 space-y-4">
+      <div className="p-3 sm:p-5 space-y-4">
         {/* Top Meta Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -221,7 +221,7 @@ export function LiveScoreboard({
         </div>
 
         {/* Dual-Team Main Scoreboard */}
-        <div className="grid gap-4 rounded-xl border border-kb-border bg-kb-surface/90 p-3.5 sm:grid-cols-2 sm:p-4">
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-kb-border bg-kb-surface/90 p-2.5 sm:grid-cols-2 sm:gap-4 sm:p-4 [&>*]:min-w-0">
           {[
             { name: match.teamA, logo: match.teamALogo, score: scoreA, active: isBattingA, meta: metaA },
             { name: match.teamB, logo: match.teamBLogo, score: scoreB, active: isBattingB, meta: metaB },
@@ -229,7 +229,7 @@ export function LiveScoreboard({
             <div
               key={team.name}
               className={cn(
-                'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-colors',
+                'flex min-w-0 items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 transition-colors sm:gap-3 sm:px-3.5 sm:py-3',
                 team.active && match.status === 'LIVE'
                   ? 'border-kb-green/45 bg-kb-elevated/70'
                   : 'border-kb-border/60 bg-kb-card/60',
@@ -343,10 +343,10 @@ export function LiveScoreboard({
 
         {/* Crease Trio: Current Batters & Bowler */}
         {(creaseBatters.length > 0 || match.currentBowler) && (
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 [&>*]:min-w-0">
             {/* Batters at crease */}
-            <div className="rounded-xl border border-kb-border bg-kb-surface p-3">
-              <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
+            <div className="min-w-0 rounded-xl border border-kb-border bg-kb-surface p-2.5 sm:p-3">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
                 <span>At The Crease</span>
                 <span className="tabular-nums">R (B) • 4s / 6s • SR</span>
               </div>
@@ -357,9 +357,9 @@ export function LiveScoreboard({
                   creaseBatters.map((batter, idx) => (
                     <div
                       key={batter.id || batter.name}
-                      className="flex items-center justify-between gap-2 text-xs"
+                      className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs"
                     >
-                      <span className="font-semibold text-kb-text truncate">
+                      <span className="min-w-0 truncate font-semibold text-kb-text">
                         {batter.name}
                         {idx === 0 && (
                           <span className="ml-1 text-kb-green" title="On strike">
@@ -369,7 +369,7 @@ export function LiveScoreboard({
                       </span>
                       <span className="font-score text-sm font-bold text-kb-text tabular-nums shrink-0">
                         {batter.runs}{' '}
-                        <span className="font-sans text-[11px] font-normal text-kb-muted">
+                        <span className="font-sans text-[10px] sm:text-[11px] font-normal text-kb-muted">
                           ({batter.balls}) · {batter.fours}x4 · {batter.sixes}x6 ·{' '}
                           {batter.strikeRate.toFixed(1)}
                         </span>
@@ -394,9 +394,9 @@ export function LiveScoreboard({
             </div>
 
             {/* Active Bowler */}
-            <div className="rounded-xl border border-kb-border bg-kb-surface p-3 flex flex-col justify-between">
+            <div className="min-w-0 rounded-xl border border-kb-border bg-kb-surface p-2.5 sm:p-3 flex flex-col justify-between">
               <div>
-                <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
                   <span>Current Bowling Attack</span>
                   <span className="tabular-nums">O-M-R-W • Econ</span>
                 </div>
@@ -404,15 +404,15 @@ export function LiveScoreboard({
                   {[match.currentBowler, match.otherBowler].filter(Boolean).map((bw, idx) => (
                     <div
                       key={bw!.id || bw!.name}
-                      className="flex items-center justify-between gap-2 text-xs"
+                      className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs"
                     >
-                      <span className="font-semibold text-kb-text truncate">
+                      <span className="min-w-0 truncate font-semibold text-kb-text">
                         {bw!.name}
                         {idx === 0 && <span className="ml-1 text-kb-cyan">*</span>}
                       </span>
                       <span className="font-score text-sm font-bold text-kb-text tabular-nums shrink-0">
                         {bw!.overs}-{bw!.maidens ?? 0}-{bw!.runsConceded}-{bw!.wickets}{' '}
-                        <span className="font-sans text-[11px] font-normal text-kb-muted">
+                        <span className="font-sans text-[10px] sm:text-[11px] font-normal text-kb-muted">
                           (Econ {bw!.economy.toFixed(2)})
                         </span>
                       </span>

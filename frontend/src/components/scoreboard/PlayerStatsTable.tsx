@@ -281,7 +281,7 @@ export function PlayerStatsTable({ match, compact = false }: PlayerStatsTablePro
                     <h3 className="text-[11px] font-semibold uppercase tracking-wider text-kb-muted">
                       Verified Partnerships
                     </h3>
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 [&>*]:min-w-0">
                       {inn.partnerships.map((p, idx) => (
                         <div
                           key={`${p.batter1Name}-${p.batter2Name}-${idx}`}

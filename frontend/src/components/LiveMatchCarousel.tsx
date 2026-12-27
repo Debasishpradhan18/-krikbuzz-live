@@ -77,9 +77,9 @@ export function LiveMatchCarousel({
   };
 
   return (
-    <div className="border-b border-kb-border bg-kb-surface/70">
+    <div className="w-full overflow-x-clip border-b border-kb-border bg-kb-surface/70">
       <div className="relative mx-auto max-w-[1440px] px-3 py-2 sm:px-5">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => scrollByAmount(-310)}
@@ -91,7 +91,7 @@ export function LiveMatchCarousel({
 
           <div
             ref={scrollerRef}
-            className="flex flex-1 items-stretch gap-2.5 overflow-x-auto kb-scroll-thin py-0.5"
+            className="flex min-w-0 flex-1 items-stretch gap-2.5 overflow-x-auto kb-scroll-thin py-0.5"
           >
             {ordered.map((m) => {
               const isSelected = selectedMatchId === m.id;

@@ -12,9 +12,28 @@ import { ScoreAfterDelivery } from '../simulator/matchEngine.js';
 import { computeMatchAnalytics } from './cricketAnalyticsService.js';
 
 const snapshotCache = new Map<string, { data: any; expiresAt: number }>();
+const lastGoodSnapshots = new Map<string, any>();
 const inFlightSnapshots = new Map<string, Promise<any>>();
 let matchesListCache: { data: any[]; expiresAt: number } | null = null;
+let lastGoodList: any[] | null = null;
 let inFlightList: Promise<any[]> | null = null;
+
+function raceTimeout<T>(op: Promise<T>, ms: number, label: string): Promise<T> {
+  if (env.NODE_ENV === 'test' || ms <= 0) return op;
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${label}_TIMEOUT`)), ms);
+    op.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (err) => {
+        clearTimeout(t);
+        reject(err);
+      },
+    );
+  });
+}
 
 export function invalidateMatchCache(matchId?: string): void {
   matchesListCache = null;
@@ -119,12 +138,25 @@ export async function buildMatchSnapshot(
   }
 
   const run = async () => {
-    const result = await computeMatchSnapshot(matchId, includeCards);
-    if (env.NODE_ENV !== 'test') {
-      const ttlMs = result.status === 'LIVE' ? 25_000 : 45_000;
-      snapshotCache.set(cacheKey, { data: result, expiresAt: Date.now() + ttlMs });
+    try {
+      const result = await raceTimeout(
+        computeMatchSnapshot(matchId, includeCards),
+        16_000,
+        'SNAPSHOT',
+      );
+      if (env.NODE_ENV !== 'test') {
+        const ttlMs = result.status === 'LIVE' ? 25_000 : 45_000;
+        snapshotCache.set(cacheKey, { data: result, expiresAt: Date.now() + ttlMs });
+        lastGoodSnapshots.set(cacheKey, result);
+      }
+      return result;
+    } catch (err) {
+      if (env.NODE_ENV !== 'test' && !(err instanceof AppError && err.statusCode === 404)) {
+        const fallback = lastGoodSnapshots.get(cacheKey);
+        if (fallback) return fallback;
+      }
+      throw err;
     }
-    return result;
   };
 
   if (!canUseCache) {
@@ -664,11 +696,19 @@ export async function listMatches(bypassCache = false) {
   }
 
   const run = async () => {
-    const result = await computeListMatches();
-    if (env.NODE_ENV !== 'test') {
-      matchesListCache = { data: result, expiresAt: Date.now() + 20_000 };
+    try {
+      const result = await raceTimeout(computeListMatches(), 16_000, 'LIST_MATCHES');
+      if (env.NODE_ENV !== 'test') {
+        matchesListCache = { data: result, expiresAt: Date.now() + 20_000 };
+        lastGoodList = result;
+      }
+      return result;
+    } catch (err) {
+      if (env.NODE_ENV !== 'test' && lastGoodList) {
+        return lastGoodList;
+      }
+      throw err;
     }
-    return result;
   };
 
   if (!canUseCache) {
@@ -685,9 +725,13 @@ export async function listMatches(bypassCache = false) {
 }
 
 async function computeListMatches() {
-  const matches = await prisma.match.findMany({
-    orderBy: [{ createdAt: 'asc' }],
-  });
+  const matches = await withDbRetry(
+    () =>
+      prisma.match.findMany({
+        orderBy: [{ createdAt: 'asc' }],
+      }),
+    { label: 'listMatchesFind' },
+  );
 
   const cycleIds = matches
     .map((m) => m.currentCycleId)
@@ -695,14 +739,18 @@ async function computeListMatches() {
 
   const cycles =
     cycleIds.length > 0 && typeof prisma.matchCycle?.findMany === 'function'
-      ? await prisma.matchCycle.findMany({
-          where: { id: { in: cycleIds } },
-          include: {
-            innings: {
-              orderBy: { inningsNumber: 'asc' },
-            },
-          },
-        })
+      ? await withDbRetry(
+          () =>
+            prisma.matchCycle.findMany({
+              where: { id: { in: cycleIds } },
+              include: {
+                innings: {
+                  orderBy: { inningsNumber: 'asc' },
+                },
+              },
+            }),
+          { label: 'listMatchesCycles' },
+        )
       : [];
   const cycleById = new Map(cycles.map((c) => [c.id, c]));
 

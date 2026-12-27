@@ -49,7 +49,7 @@ export function MatchSquadsPanel({ match }: { match: MatchSummary }) {
   }
 
   return (
-    <div className="grid gap-4 md:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 [&>*]:min-w-0">
       {[
         { team: match.teamA, logo: match.teamALogo, list: squadA },
         { team: match.teamB, logo: match.teamBLogo, list: squadB },

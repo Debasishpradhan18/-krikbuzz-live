@@ -114,7 +114,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {authLoading || loading ? (
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4 [&>*]:min-w-0">
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-36 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
             ))}
@@ -142,7 +142,7 @@ export default function AdminDashboardPage() {
         ) : (
           <>
             {/* Top Telemetry Summary Cards */}
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 [&>*]:min-w-0">
               <Card>
                 <CardHeader className="pb-2 flex-row items-center justify-between space-y-0">
                   <CardTitle className="text-xs uppercase text-kb-muted">Active Provider</CardTitle>
