@@ -48,6 +48,12 @@ const server = http.createServer((req, res) => {
   const isApi = req.url?.startsWith('/api');
   const targetPort = isApi ? BACKEND_PORT : FRONTEND_PORT;
 
+  const clientIp = req.socket.remoteAddress || '127.0.0.1';
+  const existingForwarded = req.headers['x-forwarded-for'];
+  const forwardedFor = existingForwarded
+    ? `${existingForwarded}, ${clientIp}`
+    : clientIp;
+
   const proxyReq = http.request(
     {
       hostname: '127.0.0.1',
@@ -57,6 +63,9 @@ const server = http.createServer((req, res) => {
       headers: {
         ...req.headers,
         host: `127.0.0.1:${targetPort}`,
+        'x-forwarded-for': forwardedFor,
+        'x-forwarded-host': req.headers.host || `localhost:${PUBLIC_PORT}`,
+        'x-forwarded-proto': req.headers['x-forwarded-proto'] || 'http',
       },
     },
     (proxyRes) => {
@@ -81,8 +90,29 @@ server.on('upgrade', (req, clientSocket, head) => {
 
   const upstreamSocket = net.connect(targetPort, '127.0.0.1', () => {
     const headerLines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+    let hasForwardedFor = false;
+    let hasForwardedHost = false;
+    let hasForwardedProto = false;
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      headerLines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+      const name = req.rawHeaders[i];
+      const lower = name.toLowerCase();
+      if (lower === 'x-forwarded-for') {
+        hasForwardedFor = true;
+        headerLines.push(`${name}: ${req.rawHeaders[i + 1]}, ${req.socket.remoteAddress || '127.0.0.1'}`);
+      } else {
+        if (lower === 'x-forwarded-host') hasForwardedHost = true;
+        if (lower === 'x-forwarded-proto') hasForwardedProto = true;
+        headerLines.push(`${name}: ${req.rawHeaders[i + 1]}`);
+      }
+    }
+    if (!hasForwardedFor) {
+      headerLines.push(`X-Forwarded-For: ${req.socket.remoteAddress || '127.0.0.1'}`);
+    }
+    if (!hasForwardedHost && req.headers.host) {
+      headerLines.push(`X-Forwarded-Host: ${req.headers.host}`);
+    }
+    if (!hasForwardedProto) {
+      headerLines.push('X-Forwarded-Proto: http');
     }
     upstreamSocket.write(`${headerLines.join('\r\n')}\r\n\r\n`);
     if (head && head.length > 0) {

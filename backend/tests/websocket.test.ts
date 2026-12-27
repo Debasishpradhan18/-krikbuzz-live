@@ -101,6 +101,15 @@ function makeTx() {
       }),
     },
     player: {
+      createMany: vi.fn(async ({ data }: any) => {
+        for (const row of data) {
+          const key = `${row.team}:${row.name}`;
+          if (!state.players.has(key)) {
+            state.players.set(key, { id: nextId('player'), ...row });
+          }
+        }
+        return { count: data.length };
+      }),
       upsert: vi.fn(async ({ where, create, update }: any) => {
         const key = `${where.team_name.team}:${where.team_name.name}`;
         const existing = state.players.get(key);
@@ -154,12 +163,22 @@ function makeTx() {
       updateMany: vi.fn(async () => ({ count: 0 })),
     },
   };
-  tx.$transaction = async (fn: (client: any) => Promise<any>) => fn(tx);
+  tx.$transaction = async (fnOrOps: any) =>
+    Array.isArray(fnOrOps) ? Promise.all(fnOrOps) : fnOrOps(tx);
   return tx;
 }
 
 vi.mock('../src/config/db.js', () => ({
   prisma: makeTx(),
+  withDbRetry: async <T>(op: () => Promise<T>) => op(),
+  probeDbHealth: async () => ({
+    status: 'connected' as const,
+    latencyMs: 1,
+    retryCount: 0,
+    totalFailures: 0,
+    lastHealthyAt: null,
+    lastErrorAt: null,
+  }),
 }));
 
 import { createApp } from '../src/app.js';

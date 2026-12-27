@@ -1,33 +1,18 @@
+import { env } from '../../config/env.js';
 import { CommittedBallEvent } from '../simulator/matchEngine.js';
+import {
+  aiQuotaManager,
+  containsBannedCricketTerms,
+  isAiInCooldown,
+  recordAiQuotaError,
+  validateGroundedNumbers,
+} from './aiCacheAndQuota.js';
 import { generateGeminiText, isAiConfigured } from './geminiClient.js';
 
 export interface GeneratedCommentary {
   text: string;
   source: 'AI' | 'FALLBACK';
 }
-
-const BANNED_HALLUCINATED_TERMS = [
-  'cover drive',
-  'pull shot',
-  'hook shot',
-  'square cut',
-  'sweep shot',
-  'reverse sweep',
-  'yorker',
-  'bouncer',
-  'googly',
-  'doosra',
-  'mid-off',
-  'mid-on',
-  'midwicket',
-  'extra cover',
-  'long-on',
-  'long-off',
-  'third man',
-  'fine leg',
-  'gully',
-  'slip',
-];
 
 const SYSTEM_INSTRUCTION = `You are a concise cricket live-score announcer.
 Write exactly ONE short, factual sentence of commentary (max 25 words) using ONLY the JSON delivery data provided.
@@ -59,16 +44,20 @@ export function buildFallbackCommentary(event: CommittedBallEvent): string {
   }
 
   if (event.runs === 4 || event.runs === 6) {
+    if (event.score.target !== null && event.score.runs < event.score.target) {
+      const remaining = event.score.target - event.score.runs;
+      return `${event.batter} adds ${event.runs} runs to ${event.battingTeam}'s total against ${event.bowler}; ${remaining} needed. ${scoreSummary}.`;
+    }
     return `${event.batter} adds ${event.runs} runs to ${event.battingTeam}'s total against ${event.bowler}. ${scoreSummary}.`;
   }
 
   return `${event.batter} scores ${event.runs} run${event.runs === 1 ? '' : 's'} off ${event.bowler}. ${scoreSummary}.`;
 }
 
-function isValidCommentaryOutput(text: string): boolean {
+function isValidCommentaryOutput(text: string, suppliedContextJson: string): boolean {
   if (!text || text.length > 220) return false;
-  const lower = text.toLowerCase();
-  return !BANNED_HALLUCINATED_TERMS.some((term) => lower.includes(term));
+  if (containsBannedCricketTerms(text)) return false;
+  return validateGroundedNumbers(text, suppliedContextJson);
 }
 
 export async function generateDeliveryCommentary(
@@ -77,6 +66,14 @@ export async function generateDeliveryCommentary(
   const fallback = buildFallbackCommentary(event);
 
   if (!isAiConfigured()) {
+    return { text: fallback, source: 'FALLBACK' };
+  }
+
+  if (isAiInCooldown()) {
+    return { text: fallback, source: 'FALLBACK' };
+  }
+
+  if (!aiQuotaManager.tryConsume('background', 'commentary')) {
     return { text: fallback, source: 'FALLBACK' };
   }
 
@@ -95,29 +92,40 @@ export async function generateDeliveryCommentary(
     ball: event.ball,
     score: `${event.score.runs}/${event.score.wickets}`,
     overs: event.score.overs,
+    runRate: event.score.runRate,
+    target: event.score.target,
+    runsNeeded:
+      event.score.target !== null ? Math.max(0, event.score.target - event.score.runs) : undefined,
+    requiredRunRate: event.score.requiredRunRate,
   };
+  const suppliedJson = JSON.stringify(suppliedData);
 
   try {
     const text = await generateGeminiText({
       systemInstruction: SYSTEM_INSTRUCTION,
-      prompt: `Generate one factual sentence of commentary for this delivery:\n${JSON.stringify(suppliedData)}`,
+      prompt: `Generate one factual sentence of commentary for this delivery:\n${suppliedJson}`,
       timeoutMs: 5000,
       maxRetries: 1,
       temperature: 0.2,
       maxOutputTokens: 120,
     });
 
+    if (typeof text !== 'string') {
+      return { text: fallback, source: 'FALLBACK' };
+    }
+
     const singleLine = text.replace(/\s+/g, ' ').trim();
-    if (!isValidCommentaryOutput(singleLine)) {
+    if (!isValidCommentaryOutput(singleLine, suppliedJson)) {
       return { text: fallback, source: 'FALLBACK' };
     }
 
     return { text: singleLine, source: 'AI' };
   } catch (err) {
-    console.warn(
-      '[Commentary] Falling back to deterministic commentary:',
-      err instanceof Error ? err.message : 'AI unavailable',
-    );
+    recordAiQuotaError(err);
+    const msg = err instanceof Error ? err.message : 'AI unavailable';
+    if (!msg.includes('429') && !msg.toLowerCase().includes('resource_exhausted')) {
+      console.warn('[Commentary] Falling back to deterministic commentary:', msg);
+    }
     return { text: fallback, source: 'FALLBACK' };
   }
 }

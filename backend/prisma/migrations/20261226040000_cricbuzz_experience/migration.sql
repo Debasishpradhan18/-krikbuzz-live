@@ -1,0 +1,25 @@
+-- Additive Cricbuzz experience upgrade: squads, win probability, field provenance, extras, FOW, partnerships, maidens, batting details
+
+ALTER TABLE "Match"
+  ADD COLUMN IF NOT EXISTS "playingXi" JSONB,
+  ADD COLUMN IF NOT EXISTS "winProbability" JSONB,
+  ADD COLUMN IF NOT EXISTS "fieldSources" JSONB;
+
+ALTER TABLE "Innings"
+  ADD COLUMN IF NOT EXISTS "partnershipRuns" INTEGER,
+  ADD COLUMN IF NOT EXISTS "partnershipBalls" INTEGER,
+  ADD COLUMN IF NOT EXISTS "lastWicketText" TEXT,
+  ADD COLUMN IF NOT EXISTS "recentOversText" TEXT,
+  ADD COLUMN IF NOT EXISTS "extrasDetail" JSONB,
+  ADD COLUMN IF NOT EXISTS "fallOfWickets" JSONB,
+  ADD COLUMN IF NOT EXISTS "partnerships" JSONB,
+  ADD COLUMN IF NOT EXISTS "powerplays" JSONB,
+  ADD COLUMN IF NOT EXISTS "yetToBat" JSONB;
+
+ALTER TABLE "PlayerInningsStat"
+  ADD COLUMN IF NOT EXISTS "dots" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "minutes" INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS "didNotBat" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "isCaptain" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "isKeeper" BOOLEAN NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS "maidens" INTEGER NOT NULL DEFAULT 0;

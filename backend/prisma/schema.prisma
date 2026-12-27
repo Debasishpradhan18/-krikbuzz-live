@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum UserRole {
@@ -13,8 +14,14 @@ enum UserRole {
 }
 
 enum MatchStatus {
+  UPCOMING
   LIVE
   COMPLETED
+}
+
+enum MatchSource {
+  DEMO
+  LIVE_API
 }
 
 enum CycleStatus {
@@ -95,6 +102,21 @@ model Match {
   teamA           String
   teamB           String
   status          MatchStatus  @default(LIVE)
+  source          MatchSource  @default(DEMO)
+  isSimulated     Boolean      @default(true)
+  provider        String?
+  externalMatchId String?      @unique
+  matchType       String       @default("T20")
+  seriesName      String?
+  venue           String?
+  tossText        String?
+  teamALogo       String?
+  teamBLogo       String?
+  providerIds     Json?
+  playingXi       Json?
+  winProbability  Json?
+  fieldSources    Json?
+  lastSyncedAt    DateTime?
   currentCycleId  String?
   currentInnings  Int          @default(1)
   currentSequence Int          @default(0)
@@ -105,6 +127,8 @@ model Match {
   balls           Ball[]
   predictions     Prediction[]
   chatMessages    ChatMessage[]
+
+  @@index([source, status])
 }
 
 model MatchCycle {
@@ -139,9 +163,18 @@ model Innings {
   nonStrikerId    String?
   currentBowlerId String?
   lastBowlerId    String?
-  nextBatterOrder Int           @default(3)
-  status          InningsStatus @default(LIVE)
-  aiSummary       Json?
+  nextBatterOrder  Int           @default(3)
+  status           InningsStatus @default(LIVE)
+  partnershipRuns  Int?
+  partnershipBalls Int?
+  lastWicketText   String?
+  recentOversText  String?
+  extrasDetail     Json?
+  fallOfWickets    Json?
+  partnerships     Json?
+  powerplays       Json?
+  yetToBat         Json?
+  aiSummary        Json?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -178,6 +211,12 @@ model PlayerInningsStat {
   sixes         Int     @default(0)
   isOut         Boolean @default(false)
   dismissalText String?
+  dots          Int     @default(0)
+  minutes       Int     @default(0)
+  didNotBat     Boolean @default(false)
+  isCaptain     Boolean @default(false)
+  isKeeper      Boolean @default(false)
+  maidens       Int     @default(0)
   ballsBowled   Int     @default(0)
   runsConceded  Int     @default(0)
   wicketsTaken  Int     @default(0)
@@ -208,6 +247,7 @@ model Ball {
   isWicket           Boolean    @default(false)
   wicketType         WicketType @default(NONE)
   isLegal            Boolean    @default(true)
+  externalBallKey    String?    @unique
   scoreAfterDelivery Json
   createdAt          DateTime   @default(now())
 
@@ -268,4 +308,20 @@ model Commentary {
   createdAt DateTime         @default(now())
 
   ball Ball @relation(fields: [ballId], references: [id], onDelete: Cascade)
+}
+
+model CricketQuotaState {
+  provider          String    @id
+  dateUtc           String
+  hitsUsedToday     Int       @default(0)
+  providerHitsToday Int?
+  providerHitsLimit Int?
+  creditsRemaining  Int?
+  creditsTotalLimit Int?
+  lastStatus        Int?
+  rateLimitedUntil  DateTime?
+  isUnauthorized    Boolean   @default(false)
+  lastSyncedAt      DateTime?
+  lastError         String?
+  updatedAt         DateTime  @updatedAt
 }

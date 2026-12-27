@@ -1,11 +1,16 @@
 import { prisma } from '../../config/db.js';
 import { AppError } from '../../middleware/errorHandler.js';
+import { canonicalPlayerKey } from '../cricketData/types.js';
 import {
   calculateOversString,
   calculateRequiredRunRate,
   calculateRunRate,
   T20_MAX_LEGAL_BALLS,
 } from '../simulator/cricketRules.js';
+import {
+  computeStatisticalWinProbability,
+  StatisticalWinProbability,
+} from './cricketAnalyticsService.js';
 
 export interface VerifiedBatterStat {
   name: string;
@@ -33,10 +38,27 @@ export interface VerifiedLastOver {
   deliveries: string[];
 }
 
+export interface VerifiedInningsSummary {
+  inningsNumber: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  runs: number;
+  wickets: number;
+  overs: string;
+}
+
 export interface VerifiedMatchStats {
   matchId: string;
   teamA: string;
   teamB: string;
+  status: string;
+  source: string;
+  matchType: string;
+  venue: string | null;
+  tossText: string | null;
+  resultText: string | null;
+  lastWicketText?: string | null;
+  partnership?: { runs: number; balls: number } | null;
   cycleNumber: number;
   currentInnings: number;
   battingTeam: string;
@@ -50,6 +72,7 @@ export interface VerifiedMatchStats {
   runsRequired: number | null;
   ballsRemaining: number;
   requiredRunRate: number | null;
+  inningsSummaries: VerifiedInningsSummary[];
   striker: VerifiedBatterStat | null;
   nonStriker: VerifiedBatterStat | null;
   currentBowler: VerifiedBowlerStat | null;
@@ -60,6 +83,17 @@ export interface VerifiedMatchStats {
   totalBoundaries: number;
   lastOver: VerifiedLastOver | null;
   totalDeliveriesInCycle: number;
+  winProbability: StatisticalWinProbability;
+  asOfTimestamp: string;
+  scoreSummary: string;
+}
+
+function maxBallsForMatchFormat(mt?: string | null): number {
+  const up = (mt ?? 'T20').toUpperCase();
+  if (up.includes('TEST') || up.includes('FIRST CLASS') || up === 'FC') return 0;
+  if (up.includes('ODI') || up.includes('LIST A')) return 300;
+  if (up.includes('T10')) return 60;
+  return T20_MAX_LEGAL_BALLS;
 }
 
 export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMatchStats> {
@@ -87,6 +121,14 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
       matchId: match.id,
       teamA: match.teamA,
       teamB: match.teamB,
+      status: match.status ?? 'LIVE',
+      source: match.source ?? 'DEMO',
+      matchType: match.matchType ?? 'T20',
+      venue: match.venue ?? null,
+      tossText: match.tossText ?? null,
+      resultText: cycle?.resultText ?? null,
+      lastWicketText: null,
+      partnership: null,
       cycleNumber: 1,
       currentInnings: 1,
       battingTeam: match.teamA,
@@ -100,6 +142,7 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
       runsRequired: null,
       ballsRemaining: T20_MAX_LEGAL_BALLS,
       requiredRunRate: null,
+      inningsSummaries: [],
       striker: null,
       nonStriker: null,
       currentBowler: null,
@@ -110,6 +153,12 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
       totalBoundaries: 0,
       lastOver: null,
       totalDeliveriesInCycle: 0,
+      winProbability: {
+        available: false,
+        reason: 'Match play has not started yet.',
+      },
+      asOfTimestamp: (match.lastSyncedAt ?? new Date()).toISOString(),
+      scoreSummary: `${match.teamA} vs ${match.teamB} (${match.status ?? 'UPCOMING'})`,
     };
   }
 
@@ -124,47 +173,72 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
   const toBatter = (s: (typeof allStats)[number]): VerifiedBatterStat => ({
     name: s.player.name,
     team: s.player.team,
-    runs: s.runsScored,
-    balls: s.ballsFaced,
-    fours: s.fours,
-    sixes: s.sixes,
+    runs: Math.max(0, s.runsScored),
+    balls: Math.max(0, s.ballsFaced),
+    fours: Math.max(0, s.fours),
+    sixes: Math.max(0, s.sixes),
     isOut: s.isOut,
   });
 
   const toBowler = (s: (typeof allStats)[number]): VerifiedBowlerStat => ({
     name: s.player.name,
     team: s.player.team,
-    overs: calculateOversString(s.ballsBowled),
-    runsConceded: s.runsConceded,
-    wickets: s.wicketsTaken,
+    overs: calculateOversString(Math.max(0, s.ballsBowled)),
+    runsConceded: Math.max(0, s.runsConceded),
+    wickets: Math.min(10, Math.max(0, s.wicketsTaken)),
   });
 
-  const strikerRow = activeStats.find((s) => s.playerId === activeInnings.strikerId);
-  const nonStrikerRow = activeStats.find((s) => s.playerId === activeInnings.nonStrikerId);
-  const bowlerRow = activeStats.find((s) => s.playerId === activeInnings.currentBowlerId);
+  const isInnLive = match.status === 'LIVE' && activeInnings.status === 'LIVE';
+  const strikerRow = isInnLive
+    ? activeStats.find((s) => s.playerId === activeInnings.strikerId && !s.isOut)
+    : undefined;
+  const nonStrikerRow = isInnLive
+    ? activeStats.find(
+        (s) =>
+          s.playerId === activeInnings.nonStrikerId &&
+          !s.isOut &&
+          s.playerId !== strikerRow?.playerId &&
+          canonicalPlayerKey(s.player.name) !== (strikerRow ? canonicalPlayerKey(strikerRow.player.name) : ''),
+      )
+    : undefined;
+  const bowlerRow = isInnLive
+    ? activeStats.find((s) => s.playerId === activeInnings.currentBowlerId)
+    : undefined;
 
-  const battedRows = allStats.filter((s) => s.ballsFaced > 0 || s.runsScored > 0);
+  const dedupedBattedMap = new Map<string, (typeof allStats)[number]>();
+  for (const s of allStats) {
+    if (!(s.ballsFaced > 0 || s.runsScored > 0)) continue;
+    const k = `${s.inningsId}:${canonicalPlayerKey(s.player.name)}`;
+    const prev = dedupedBattedMap.get(k);
+    if (!prev || s.runsScored > prev.runsScored || s.ballsFaced > prev.ballsFaced) {
+      dedupedBattedMap.set(k, s);
+    }
+  }
+  const battedRows = Array.from(dedupedBattedMap.values());
   const maxRuns = battedRows.reduce((max, s) => Math.max(max, s.runsScored), 0);
   const topScorers =
     maxRuns > 0
-      ? battedRows
-          .filter((s) => s.runsScored === maxRuns)
-          .map(toBatter)
+      ? battedRows.filter((s) => s.runsScored === maxRuns).map(toBatter)
       : battedRows.slice(0, 1).map(toBatter);
 
-  const bowledRows = allStats.filter((s) => s.ballsBowled > 0 || s.wicketsTaken > 0);
+  const dedupedBowledMap = new Map<string, (typeof allStats)[number]>();
+  for (const s of allStats) {
+    if (!(s.ballsBowled > 0 || s.wicketsTaken > 0)) continue;
+    const k = `${s.inningsId}:${canonicalPlayerKey(s.player.name)}`;
+    const prev = dedupedBowledMap.get(k);
+    if (!prev || s.wicketsTaken > prev.wicketsTaken || s.ballsBowled > prev.ballsBowled) {
+      dedupedBowledMap.set(k, s);
+    }
+  }
+  const bowledRows = Array.from(dedupedBowledMap.values());
   const maxWickets = bowledRows.reduce((max, s) => Math.max(max, s.wicketsTaken), 0);
   const topBowlers =
-    maxWickets > 0
-      ? bowledRows
-          .filter((s) => s.wicketsTaken === maxWickets)
-          .map(toBowler)
-      : [];
+    maxWickets > 0 ? bowledRows.filter((s) => s.wicketsTaken === maxWickets).map(toBowler) : [];
 
-  const totalFours = allStats.reduce((sum, s) => sum + s.fours, 0);
-  const totalSixes = allStats.reduce((sum, s) => sum + s.sixes, 0);
+  const totalFours = battedRows.reduce((sum, s) => sum + s.fours, 0);
+  const totalSixes = battedRows.reduce((sum, s) => sum + s.sixes, 0);
 
-  const cycleBalls = await prisma.ball.findMany({
+  const allCycleBalls = await prisma.ball.findMany({
     where: { matchCycleId: cycle.id },
     orderBy: { seq: 'asc' },
     select: {
@@ -174,8 +248,13 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
       extras: true,
       extraType: true,
       isWicket: true,
+      externalBallKey: true,
     },
   });
+  // Do not treat aggregate API snapshot markers (:snap:) as ball-by-ball overs
+  const cycleBalls = allCycleBalls.filter(
+    (b) => !b.externalBallKey || !b.externalBallKey.includes(':snap:'),
+  );
 
   let lastOver: VerifiedLastOver | null = null;
   if (cycleBalls.length > 0) {
@@ -212,27 +291,84 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
       ? Math.max(0, activeInnings.target - activeInnings.totalRuns)
       : null;
 
+  const formatMaxBalls = maxBallsForMatchFormat(match.matchType);
+  const oversStr = calculateOversString(activeInnings.legalBalls);
+  const asOfIso = (match.lastSyncedAt ?? (activeInnings as any).updatedAt ?? new Date()).toISOString();
+  const scoreSummary = `${activeInnings.battingTeam} ${activeInnings.totalRuns}/${activeInnings.totalWickets} (${oversStr} ov)`;
+
+  const rawProviderWp = (match as { winProbability?: unknown }).winProbability;
+  const parsedProviderWp =
+    rawProviderWp &&
+    typeof rawProviderWp === 'object' &&
+    typeof (rawProviderWp as Record<string, unknown>).team1Percent === 'number' &&
+    typeof (rawProviderWp as Record<string, unknown>).team2Percent === 'number'
+      ? {
+          team1Name: String((rawProviderWp as Record<string, unknown>).team1Name || match.teamA),
+          team1Percent: Number((rawProviderWp as Record<string, unknown>).team1Percent),
+          team2Name: String((rawProviderWp as Record<string, unknown>).team2Name || match.teamB),
+          team2Percent: Number((rawProviderWp as Record<string, unknown>).team2Percent),
+          drawPercent: Number((rawProviderWp as Record<string, unknown>).drawPercent ?? 0),
+        }
+      : null;
+
+  const winProbability = computeStatisticalWinProbability({
+    teamA: match.teamA,
+    teamB: match.teamB,
+    matchType: match.matchType ?? 'T20',
+    matchStatus: match.status ?? 'LIVE',
+    providerWinProbability: parsedProviderWp,
+    activeInn: activeInnings,
+  });
+
   return {
     matchId: match.id,
     teamA: match.teamA,
     teamB: match.teamB,
+    status: match.status ?? 'LIVE',
+    source: match.source ?? 'DEMO',
+    matchType: match.matchType ?? 'T20',
+    venue: match.venue ?? null,
+    tossText: match.tossText ?? null,
+    resultText: cycle.resultText ?? null,
+    lastWicketText: (activeInnings as any).lastWicketText ?? null,
+    partnership:
+      (activeInnings as any).partnershipRuns !== null &&
+      (activeInnings as any).partnershipRuns !== undefined
+        ? {
+            runs: Number((activeInnings as any).partnershipRuns),
+            balls: Number((activeInnings as any).partnershipBalls ?? 0),
+          }
+        : null,
     cycleNumber: cycle.cycleNumber,
     currentInnings: activeInnings.inningsNumber,
     battingTeam: activeInnings.battingTeam,
     bowlingTeam: activeInnings.bowlingTeam,
     runs: activeInnings.totalRuns,
     wickets: activeInnings.totalWickets,
-    overs: calculateOversString(activeInnings.legalBalls),
+    overs: oversStr,
     legalBalls: activeInnings.legalBalls,
     runRate: calculateRunRate(activeInnings.totalRuns, activeInnings.legalBalls),
     target: activeInnings.target,
     runsRequired,
-    ballsRemaining: Math.max(0, T20_MAX_LEGAL_BALLS - activeInnings.legalBalls),
-    requiredRunRate: calculateRequiredRunRate(
-      activeInnings.target,
-      activeInnings.totalRuns,
-      activeInnings.legalBalls,
-    ),
+    ballsRemaining:
+      formatMaxBalls > 0 ? Math.max(0, formatMaxBalls - activeInnings.legalBalls) : 0,
+    requiredRunRate:
+      formatMaxBalls > 0
+        ? calculateRequiredRunRate(
+            activeInnings.target,
+            activeInnings.totalRuns,
+            activeInnings.legalBalls,
+            formatMaxBalls,
+          )
+        : null,
+    inningsSummaries: cycle.innings.map((inn) => ({
+      inningsNumber: inn.inningsNumber,
+      battingTeam: inn.battingTeam,
+      bowlingTeam: inn.bowlingTeam,
+      runs: inn.totalRuns,
+      wickets: inn.totalWickets,
+      overs: calculateOversString(inn.legalBalls),
+    })),
     striker: strikerRow ? toBatter(strikerRow) : null,
     nonStriker: nonStrikerRow ? toBatter(nonStrikerRow) : null,
     currentBowler: bowlerRow ? toBowler(bowlerRow) : null,
@@ -243,5 +379,8 @@ export async function getVerifiedMatchStats(matchId: string): Promise<VerifiedMa
     totalBoundaries: totalFours + totalSixes,
     lastOver,
     totalDeliveriesInCycle: cycleBalls.length,
+    winProbability,
+    asOfTimestamp: asOfIso,
+    scoreSummary,
   };
 }

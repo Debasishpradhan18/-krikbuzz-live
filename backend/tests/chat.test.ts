@@ -13,6 +13,15 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../src/config/db.js', () => ({
+  withDbRetry: async <T>(op: () => Promise<T>) => op(),
+  probeDbHealth: async () => ({
+    status: 'connected' as const,
+    latencyMs: 1,
+    retryCount: 0,
+    totalFailures: 0,
+    lastHealthyAt: null,
+    lastErrorAt: null,
+  }),
   prisma: {
     match: {
       findUnique: vi.fn(async ({ where }: any) => state.matches.get(where.id) ?? null),

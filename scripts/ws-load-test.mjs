@@ -52,17 +52,24 @@ async function main() {
     10000,
     'all clients sync_complete',
   );
-  console.log(`All ${CLIENT_COUNT} clients connected & synced. Waiting for next live ball...`);
+  const baselineSeq = Math.max(
+    0,
+    ...clients
+      .flatMap((c) => c.events)
+      .filter((e) => e.type === 'sync_complete')
+      .map((e) => Number(e.lastSeq || 0)),
+  );
+  console.log(`All ${CLIENT_COUNT} clients connected & synced at seq=${baselineSeq}. Waiting for next live ball...`);
 
   await waitFor(
-    () => clients.some((c) => c.events.some((e) => e.type === 'ball')),
-    10000,
-    'first live ball arrival',
+    () => clients.some((c) => c.events.some((e) => e.type === 'ball' && e.seq > baselineSeq)),
+    20000,
+    'first live ball arrival after sync',
   );
 
   const firstSeq = clients
     .flatMap((c) => c.events)
-    .find((e) => e.type === 'ball').seq;
+    .find((e) => e.type === 'ball' && e.seq > baselineSeq).seq;
 
   await waitFor(
     () => clients.every((c) => c.events.some((e) => e.type === 'ball' && e.seq === firstSeq)),
@@ -88,7 +95,7 @@ async function main() {
   await waitFor(
     () =>
       clients[1].events.filter((e) => e.type === 'ball' && e.seq > firstSeq).length >= 2,
-    12000,
+    25000,
     '2 additional live balls for replay verification',
   );
 

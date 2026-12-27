@@ -1,10 +1,15 @@
 import { formatApiBaseUrl } from '@/lib/utils';
 import {
+  AdminDashboardPayload,
   AuthUser,
   BallEvent,
   ChatMessageItem,
+  CricketStatusInfo,
   LeaderboardEntry,
+  MatchAnalyticsPayload,
+  MatchInsights,
   MatchSummary,
+  PersonalPredictionOverview,
   PredictionBucket,
   PredictionRecord,
 } from '@/types';
@@ -20,13 +25,30 @@ export class ApiClientError extends Error {
   }
 }
 
+const inFlightGetMap = new Map<string, Promise<unknown>>();
+const recentGetCache = new Map<string, { data: unknown; expiresAt: number }>();
+
 async function requestJson<T>(
   path: string,
-  options: RequestInit & { token?: string | null } = {},
+  options: RequestInit & { token?: string | null; cacheMs?: number } = {},
 ): Promise<T> {
-  const { token, headers, ...rest } = options;
+  const { token, headers, cacheMs, ...rest } = options;
+  const method = (rest.method ?? 'GET').toUpperCase();
   const baseUrl = formatApiBaseUrl();
   const url = `${baseUrl}${path}`;
+
+  const dedupKey = method === 'GET' && !token ? url : null;
+  if (dedupKey) {
+    const ttl = cacheMs ?? 2500;
+    const cached = recentGetCache.get(dedupKey);
+    if (ttl > 0 && cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
+    }
+    const existing = inFlightGetMap.get(dedupKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  }
 
   const mergedHeaders = new Headers(headers);
   if (!mergedHeaders.has('Content-Type') && rest.body) {
@@ -36,22 +58,42 @@ async function requestJson<T>(
     mergedHeaders.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(url, {
-    ...rest,
-    headers: mergedHeaders,
-    cache: 'no-store',
-  });
+  const exec = (async () => {
+    const response = await fetch(url, {
+      ...rest,
+      headers: mergedHeaders,
+      cache: 'no-store',
+    });
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new ApiClientError(
-      response.status,
-      (payload as { error?: string }).error || `Request failed with status ${response.status}`,
-      (payload as { code?: string }).code,
-    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new ApiClientError(
+        response.status,
+        (payload as { error?: string }).error || `Request failed with status ${response.status}`,
+        (payload as { code?: string }).code,
+      );
+    }
+
+    if (dedupKey) {
+      recentGetCache.set(dedupKey, {
+        data: payload,
+        expiresAt: Date.now() + (cacheMs ?? 2500),
+      });
+    }
+    return payload as T;
+  })();
+
+  if (dedupKey) {
+    const wrapped = exec.finally(() => {
+      if (inFlightGetMap.get(dedupKey) === wrapped) {
+        inFlightGetMap.delete(dedupKey);
+      }
+    });
+    inFlightGetMap.set(dedupKey, wrapped);
+    return wrapped;
   }
 
-  return payload as T;
+  return exec;
 }
 
 export const api = {
@@ -79,6 +121,76 @@ export const api = {
 
   getMatch(matchId: string) {
     return requestJson<{ match: MatchSummary }>(`/api/matches/${encodeURIComponent(matchId)}`);
+  },
+
+  getMatchInsights(matchId: string) {
+    return requestJson<{ insights: MatchInsights }>(
+      `/api/matches/${encodeURIComponent(matchId)}/insights`,
+    );
+  },
+
+  getCricketStatus() {
+    return requestJson<CricketStatusInfo>('/api/cricket/status');
+  },
+
+  getAdminCricketStatus(token: string) {
+    return requestJson<{ status: CricketStatusInfo }>('/api/admin/cricket/status', { token });
+  },
+
+  getAdminDashboard(token: string) {
+    return requestJson<AdminDashboardPayload>('/api/admin/dashboard', { token });
+  },
+
+  triggerDemoScenario(
+    token: string,
+    scenario:
+      | 'normal'
+      | 'boundary'
+      | 'six'
+      | 'wicket'
+      | 'chase_pressure'
+      | 'db_recovery_probe'
+      | 'failover_status',
+  ) {
+    return requestJson<{
+      scenario: string;
+      ball?: BallEvent;
+      database?: AdminDashboardPayload['database'];
+      cricket?: CricketStatusInfo;
+      note: string;
+    }>('/api/admin/demo/scenario', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ scenario }),
+    });
+  },
+
+  getMatchAnalytics(matchId: string) {
+    return requestJson<{ analytics: MatchAnalyticsPayload | null }>(
+      `/api/matches/${encodeURIComponent(matchId)}/analytics`,
+    );
+  },
+
+  getGlobalLeaderboard(limit = 50, scope: 'all' | 'real' | 'demo' = 'all') {
+    return requestJson<{
+      leaderboard: LeaderboardEntry[];
+      realLeaderboard: LeaderboardEntry[];
+      demoLeaderboard: LeaderboardEntry[];
+    }>(`/api/leaderboard?limit=${limit}&scope=${scope}`);
+  },
+
+  getMyPredictionOverview(token: string) {
+    return requestJson<PersonalPredictionOverview>('/api/predictions/me', { token });
+  },
+
+  triggerCricketSync(token: string) {
+    return requestJson<{
+      result: { synced: number; skipped: boolean; reason?: string };
+      status: CricketStatusInfo;
+    }>('/api/admin/cricket/sync', {
+      method: 'POST',
+      token,
+    });
   },
 
   getMissedBalls(matchId: string, since: number) {
@@ -133,7 +245,15 @@ export const api = {
   },
 
   askMatch(matchId: string, question: string, token?: string | null) {
-    return requestJson<{ answer: string }>(
+    return requestJson<{
+      answer: string;
+      meta?: {
+        scoreSummary: string;
+        asOf: string;
+        source: 'ai' | 'deterministic' | 'refusal';
+        intent: string;
+      };
+    }>(
       `/api/matches/${encodeURIComponent(matchId)}/ask`,
       {
         method: 'POST',

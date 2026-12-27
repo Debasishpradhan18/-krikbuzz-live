@@ -4,6 +4,7 @@ import { AppError } from './errorHandler.js';
 
 export class SlidingWindowRateLimiter {
   private readonly buckets = new Map<string, number[]>();
+  private static readonly MAX_BUCKETS = 5000;
 
   constructor(
     private readonly maxAttempts: number,
@@ -11,8 +12,31 @@ export class SlidingWindowRateLimiter {
     private readonly errorMessage: string,
   ) {}
 
+  private pruneStaleBuckets(now: number): void {
+    const cutoff = now - this.windowMs;
+    for (const [bucketKey, tsList] of this.buckets.entries()) {
+      const fresh = tsList.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        this.buckets.delete(bucketKey);
+      } else if (fresh.length !== tsList.length) {
+        this.buckets.set(bucketKey, fresh);
+      }
+    }
+
+    // Hard memory cap eviction (FIFO oldest key)
+    while (this.buckets.size >= SlidingWindowRateLimiter.MAX_BUCKETS) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.buckets.delete(oldestKey);
+    }
+  }
+
   public consume(key: string, now: number = Date.now()): void {
     const cutoff = now - this.windowMs;
+    if (!this.buckets.has(key) && this.buckets.size >= SlidingWindowRateLimiter.MAX_BUCKETS) {
+      this.pruneStaleBuckets(now);
+    }
+
     const timestamps = (this.buckets.get(key) ?? []).filter((ts) => ts > cutoff);
 
     if (timestamps.length >= this.maxAttempts) {
@@ -21,7 +45,13 @@ export class SlidingWindowRateLimiter {
     }
 
     timestamps.push(now);
+    // Re-insert so insertion order reflects recency for bounded eviction
+    this.buckets.delete(key);
     this.buckets.set(key, timestamps);
+  }
+
+  public getBucketCount(): number {
+    return this.buckets.size;
   }
 
   public reset(): void {
@@ -43,25 +73,46 @@ export const askRateLimiter = new SlidingWindowRateLimiter(
   'Too many match assistant requests. Please wait a moment and try again.',
 );
 
+// Brute-force & credential stuffing protection on login/signup
+export const authRateLimiter = new SlidingWindowRateLimiter(
+  20,
+  15 * 60_000,
+  'Too many authentication attempts. Please wait 15 minutes and try again.',
+);
+
 const generalApiLimiter = new SlidingWindowRateLimiter(
   300,
   60_000,
   'Too many API requests. Please slow down.',
 );
 
-export function apiRateLimitMiddleware(
-  req: Request,
-  _res: Response,
-  next: NextFunction,
-): void {
-  if (env.NODE_ENV === 'test' || req.path === '/health') {
-    next();
-    return;
-  }
-  try {
-    generalApiLimiter.consume(req.ip || 'unknown');
-    next();
-  } catch (err) {
-    next(err);
-  }
+export function createIpRateLimitMiddleware(
+  limiter: SlidingWindowRateLimiter,
+  options?: {
+    skip?: (req: Request) => boolean;
+    enforceInTest?: boolean;
+  },
+) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!options?.enforceInTest && env.NODE_ENV === 'test') {
+      next();
+      return;
+    }
+    if (options?.skip?.(req)) {
+      next();
+      return;
+    }
+    try {
+      limiter.consume(req.ip || req.socket.remoteAddress || 'unknown');
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
 }
+
+export const authRateLimitMiddleware = createIpRateLimitMiddleware(authRateLimiter);
+
+export const apiRateLimitMiddleware = createIpRateLimitMiddleware(generalApiLimiter, {
+  skip: (req) => req.path === '/health' || req.path === '/health/ready',
+});

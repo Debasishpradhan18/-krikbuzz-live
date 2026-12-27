@@ -96,6 +96,15 @@ function makeDb() {
       }),
     },
     player: {
+      createMany: vi.fn(async ({ data }: any) => {
+        for (const row of data) {
+          const key = `${row.team}:${row.name}`;
+          if (!state.players.has(key)) {
+            state.players.set(key, { id: nextId('player'), ...row });
+          }
+        }
+        return { count: data.length };
+      }),
       upsert: vi.fn(async ({ where, create, update }: any) => {
         const key = `${where.team_name.team}:${where.team_name.name}`;
         const existing = state.players.get(key);
@@ -210,12 +219,22 @@ function makeDb() {
       }),
     },
   };
-  db.$transaction = async (fn: (client: any) => Promise<any>) => fn(db);
+  db.$transaction = async (fnOrOps: any) =>
+    Array.isArray(fnOrOps) ? Promise.all(fnOrOps) : fnOrOps(db);
   return db;
 }
 
 vi.mock('../src/config/db.js', () => ({
   prisma: makeDb(),
+  withDbRetry: async <T>(op: () => Promise<T>) => op(),
+  probeDbHealth: async () => ({
+    status: 'connected' as const,
+    latencyMs: 1,
+    retryCount: 0,
+    totalFailures: 0,
+    lastHealthyAt: null,
+    lastErrorAt: null,
+  }),
 }));
 
 const mockGenerateText = vi.hoisted(() => vi.fn());
@@ -230,10 +249,19 @@ vi.mock('../src/services/ai/geminiClient.js', () => ({
 import { createApp } from '../src/app.js';
 import { commentaryQueue } from '../src/jobs/commentaryQueue.js';
 import { askRateLimiter } from '../src/middleware/rateLimit.js';
+import {
+  aiQuotaManager,
+  insightsResponseCache,
+  qaResponseCache,
+} from '../src/services/ai/aiCacheAndQuota.js';
 import { REFUSAL_MESSAGE } from '../src/services/ai/askMatchService.js';
 import { generateDeliveryCommentary } from '../src/services/ai/commentaryService.js';
 import { ensureDemoMatchExists } from '../src/services/simulator/matchBootstrap.js';
-import { registerSimulationHooks, simulateNextBall } from '../src/services/simulator/matchEngine.js';
+import {
+  clearSimulationHooks,
+  registerSimulationHooks,
+  simulateNextBall,
+} from '../src/services/simulator/matchEngine.js';
 import { wsHub } from '../src/websocket/wsHub.js';
 
 describe('M6 — AI Commentary & Grounded Ask the Match', () => {
@@ -248,6 +276,10 @@ describe('M6 — AI Commentary & Grounded Ask the Match', () => {
     state.wsBroadcasts = [];
     state.idSeq = 1;
     askRateLimiter.reset();
+    aiQuotaManager.reset();
+    qaResponseCache.clear();
+    insightsResponseCache.clear();
+    clearSimulationHooks();
     mockIsAiConfigured.mockReturnValue(true);
     mockGenerateText.mockReset();
 
@@ -381,5 +413,130 @@ describe('M6 — AI Commentary & Grounded Ask the Match', () => {
     expect(injectionRes.status).toBe(200);
     expect(injectionRes.body.answer).toBe(REFUSAL_MESSAGE);
     expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('serves grounded match insights with fallback and caches repeat /ask and /insights calls', async () => {
+    const app = createApp();
+
+    await simulateNextBall('demo', {
+      runs: 4,
+      extras: 0,
+      extraType: 'NONE',
+      isWicket: false,
+      wicketType: 'NONE',
+      isLegal: true,
+    });
+
+    // AI hallucination on insights (fake 999) falls back to deterministic grounded insights
+    mockGenerateText.mockResolvedValueOnce(
+      'SITUATION: India are 999/0 right now.\nH1: Fake 1\nH2: Fake 2\nH3: Fake 3',
+    );
+    const fallbackInsights = await request(app).get('/api/matches/demo/insights');
+    expect(fallbackInsights.status).toBe(200);
+    expect(fallbackInsights.body.insights.source).toBe('deterministic');
+    expect(fallbackInsights.body.insights.highlights).toHaveLength(3);
+    expect(fallbackInsights.body.insights.situationSummary).toContain('4/0');
+
+    // Cache hit avoids redundant LLM invocation
+    mockGenerateText.mockClear();
+    const cachedInsights = await request(app).get('/api/matches/demo/insights');
+    expect(cachedInsights.status).toBe(200);
+    expect(cachedInsights.body.insights.situationSummary).toBe(
+      fallbackInsights.body.insights.situationSummary,
+    );
+    expect(mockGenerateText).not.toHaveBeenCalled();
+
+    // New intent: match summary + QA cache
+    mockGenerateText.mockResolvedValueOnce(
+      'India are 4/0 in 0.1 overs with Rohit Sharma leading on 4 runs.',
+    );
+    const summaryRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Give me a match summary' });
+    expect(summaryRes.status).toBe(200);
+    expect(summaryRes.body.answer).toContain('4/0');
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+
+    const repeatSummary = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Give me a match summary' });
+    expect(repeatSummary.status).toBe(200);
+    expect(repeatSummary.body.answer).toBe(summaryRes.body.answer);
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('reserves interactive AI quota by throttling background commentary bursts', async () => {
+    const ballEvent = await simulateNextBall('demo', {
+      runs: 1,
+      extras: 0,
+      extraType: 'NONE',
+      isWicket: false,
+      wicketType: 'NONE',
+      isLegal: true,
+    });
+
+    mockGenerateText.mockResolvedValue('Rohit Sharma takes 1 run off Josh Hazlewood.');
+    // Default background limit is 5/min; 6th background call must use fallback cleanly
+    for (let i = 0; i < 5; i += 1) {
+      const res = await generateDeliveryCommentary(ballEvent);
+      expect(res.source).toBe('AI');
+    }
+    const sixth = await generateDeliveryCommentary(ballEvent);
+    expect(sixth.source).toBe('FALLBACK');
+
+    // Interactive quota still has headroom for Q&A / insights
+    expect(aiQuotaManager.tryConsume('interactive', 'qa')).toBe(true);
+  });
+
+  it('answers most effective bowler, win chances, and final score estimate deterministically when AI drops Estimate wording', async () => {
+    const app = createApp();
+
+    // Bowl 12 legal deliveries (2 overs) so statistical win probability + pace projection unlock
+    for (let i = 0; i < 11; i += 1) {
+      await simulateNextBall('demo', {
+        runs: i % 2 === 0 ? 4 : 1,
+        extras: 0,
+        extraType: 'NONE',
+        isWicket: false,
+        wicketType: 'NONE',
+        isLegal: true,
+      });
+    }
+    await simulateNextBall('demo', {
+      runs: 0,
+      extras: 0,
+      extraType: 'NONE',
+      isWicket: true,
+      wicketType: 'BOWLED',
+      isLegal: true,
+    });
+
+    // 1. Most effective bowler matches deterministically even if Gemini errors
+    mockGenerateText.mockRejectedValueOnce(new Error('503 temporary error'));
+    const effRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Which bowler is most effective?' });
+    expect(effRes.status).toBe(200);
+    expect(effRes.body.meta.intent).toBe('MOST_WICKETS');
+    expect(effRes.body.answer).toContain('1 wicket');
+
+    // 2. Win chances resolves with explicit Estimate wording
+    mockGenerateText.mockResolvedValueOnce('India will definitely win cleanly.');
+    const wpRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: "What are the batting team's chances of winning?" });
+    expect(wpRes.status).toBe(200);
+    expect(wpRes.body.meta.intent).toBe('WIN_PROBABILITY');
+    expect(wpRes.body.answer).toMatch(/Estimate/i);
+    expect(wpRes.body.answer).toContain('%');
+
+    // 3. Projected score retains Estimate wording
+    mockGenerateText.mockResolvedValueOnce('India will score 300.');
+    const projRes = await request(app)
+      .post('/api/matches/demo/ask')
+      .send({ question: 'Predict the possible final score.' });
+    expect(projRes.status).toBe(200);
+    expect(projRes.body.meta.intent).toBe('PROJECTED_SCORE');
+    expect(projRes.body.answer).toMatch(/Estimate/i);
   });
 });

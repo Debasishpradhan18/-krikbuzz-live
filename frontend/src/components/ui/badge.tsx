@@ -3,16 +3,16 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium',
+  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-wide',
   {
     variants: {
       variant: {
-        default: 'bg-slate-800 text-[#F8FAFC] border border-slate-700',
-        live: 'bg-red-500/15 text-[#EF4444] border border-red-500/30',
-        success: 'bg-emerald-500/15 text-[#22C55E] border border-emerald-500/30',
-        info: 'bg-sky-500/15 text-[#38BDF8] border border-sky-500/30',
-        warning: 'bg-amber-500/15 text-[#F59E0B] border border-amber-500/30',
-        muted: 'bg-slate-800/80 text-[#94A3B8] border border-slate-700/60',
+        default: 'bg-kb-elevated text-kb-text border border-kb-border',
+        live: 'bg-kb-live/15 text-kb-live border border-kb-live/35',
+        success: 'bg-kb-green/15 text-kb-green border border-kb-green/35',
+        info: 'bg-kb-cyan/15 text-kb-cyan border border-kb-cyan/35',
+        warning: 'bg-kb-warning/15 text-kb-warning border border-kb-warning/35',
+        muted: 'bg-kb-elevated/80 text-kb-muted border border-kb-border',
       },
     },
     defaultVariants: {

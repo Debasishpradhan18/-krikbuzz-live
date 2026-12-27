@@ -1,10 +1,19 @@
 import { z } from 'zod';
 
 export function sanitizeChatText(raw: string): string {
-  // Strip <script>...</script> blocks and any HTML tags while preserving normal text/punctuation
-  const withoutScripts = raw.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-  const withoutTags = withoutScripts.replace(/<\/?[a-zA-Z][^>]*>/g, '');
-  return withoutTags.replace(/\s+/g, ' ').trim();
+  // Iteratively strip <script>...</script> blocks first, then remaining HTML tags
+  let current = raw;
+  let previous = '';
+  while (current !== previous) {
+    previous = current;
+    let scriptPassPrev = '';
+    while (current !== scriptPassPrev) {
+      scriptPassPrev = current;
+      current = current.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    }
+    current = current.replace(/<\/?[a-zA-Z!/?][^>]*>/g, '');
+  }
+  return current.replace(/\s+/g, ' ').trim();
 }
 
 export const sendChatSchema = z.object({

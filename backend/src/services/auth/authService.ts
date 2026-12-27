@@ -34,6 +34,7 @@ export function signAuthToken(user: PublicUser): string {
     role: user.role,
   };
   const options: SignOptions = {
+    algorithm: 'HS256',
     expiresIn: env.JWT_EXPIRES_IN as SignOptions['expiresIn'],
   };
   return jwt.sign(payload, env.JWT_SECRET, options);
@@ -41,7 +42,9 @@ export function signAuthToken(user: PublicUser): string {
 
 export function verifyAuthToken(token: string): JwtUserPayload {
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as JwtUserPayload;
+    const decoded = jwt.verify(token, env.JWT_SECRET, {
+      algorithms: ['HS256'],
+    }) as JwtUserPayload;
     if (!decoded || typeof decoded.sub !== 'string' || !decoded.role) {
       throw new AppError(401, 'Invalid authentication token');
     }

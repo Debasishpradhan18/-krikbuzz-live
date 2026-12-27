@@ -3,7 +3,11 @@ import { createApp } from './app.js';
 import { prisma } from './config/db.js';
 import { env } from './config/env.js';
 import { commentaryQueue } from './jobs/commentaryQueue.js';
+import { cricketIngestionService } from './services/cricketData/ingestionService.js';
+import { resolveConfiguredProvider } from './services/cricketData/providerFactory.js';
 import { getMatchLeaderboard } from './services/leaderboard/leaderboardService.js';
+import { invalidateMatchCache } from './services/match/matchService.js';
+import { ensureDemoMatchExists } from './services/simulator/matchBootstrap.js';
 import {
   registerSimulationHooks,
   startMatchSimulator,
@@ -12,8 +16,12 @@ import {
 import { wsHub } from './websocket/wsHub.js';
 
 export function setupRuntimeHooks(): void {
+  wsHub.setOnViewerJoin((matchId) => {
+    void cricketIngestionService.notifyViewerJoined(matchId);
+  });
   registerSimulationHooks({
     onBallCommitted: (ballEvent) => {
+      invalidateMatchCache(ballEvent.matchId);
       // Broadcast live score delivery immediately without awaiting AI
       wsHub.broadcastBall(ballEvent);
       // Queue asynchronous AI commentary out-of-band
@@ -49,13 +57,25 @@ async function main(): Promise<void> {
     console.log(`Krikbuzz Live backend listening on port ${env.PORT} (${env.NODE_ENV})`);
   });
 
-  startMatchSimulator().catch((err) => {
-    console.error('[Simulator] Failed to start match simulator:', err);
-  });
+  const configuredProvider = resolveConfiguredProvider();
+  if (configuredProvider) {
+    console.log(
+      `[Simulator] Real cricket API mode active ('${configuredProvider.name}'); automatic demo simulation disabled.`,
+    );
+    ensureDemoMatchExists().catch((err) => {
+      console.error('[Simulator] Failed to initialize demo sandbox record:', err);
+    });
+    cricketIngestionService.startPolling();
+  } else {
+    startMatchSimulator().catch((err) => {
+      console.error('[Simulator] Failed to start match simulator:', err);
+    });
+  }
 
   const shutdown = async (signal: string) => {
     console.log(`Received ${signal}, shutting down gracefully...`);
     stopMatchSimulator();
+    cricketIngestionService.stopPolling();
     await wsHub.close();
     server.close(async () => {
       await prisma.$disconnect();

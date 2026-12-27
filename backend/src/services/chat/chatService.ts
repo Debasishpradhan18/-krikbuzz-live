@@ -1,7 +1,11 @@
-import { prisma } from '../../config/db.js';
+import { prisma, withDbRetry } from '../../config/db.js';
+import { env } from '../../config/env.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { chatRateLimiter } from '../../middleware/rateLimit.js';
 import { moderateChatMessage } from '../ai/moderationService.js';
+
+const chatCache = new Map<string, { data: FormattedChatMessage[]; expiresAt: number }>();
+const chatInFlight = new Map<string, Promise<FormattedChatMessage[]>>();
 
 export interface FormattedChatMessage {
   id: string;
@@ -54,50 +58,78 @@ export async function postChatMessage(params: {
     },
   });
 
-  return {
+  const formatted = {
     id: saved.id,
     userId: saved.userId,
     userName: saved.user.name,
     text: saved.text,
     createdAt: saved.createdAt.toISOString(),
   };
+  chatCache.clear();
+  return formatted;
 }
 
 export async function getRecentChatMessages(
   matchId: string,
   limit = 50,
 ): Promise<FormattedChatMessage[]> {
-  const match = await prisma.match.findUnique({
-    where: { id: matchId },
-    select: { id: true },
-  });
-
-  if (!match) {
-    throw new AppError(404, `Match '${matchId}' not found`);
+  const canCache = env.NODE_ENV !== 'test';
+  const cacheKey = `${matchId}:${limit}`;
+  if (canCache) {
+    const c = chatCache.get(cacheKey);
+    if (c && c.expiresAt > Date.now()) return c.data;
+    const f = chatInFlight.get(cacheKey);
+    if (f) return f;
   }
 
-  const safeLimit = Math.max(1, Math.min(100, limit));
-  const rows = await prisma.chatMessage.findMany({
-    where: {
-      matchId,
-      moderationStatus: 'APPROVED',
-    },
-    orderBy: { createdAt: 'desc' },
-    take: safeLimit,
-    include: {
-      user: {
-        select: {
-          name: true,
-        },
-      },
-    },
-  });
+  const run = async (): Promise<FormattedChatMessage[]> => {
+    const match = await withDbRetry(
+      () => prisma.match.findUnique({ where: { id: matchId }, select: { id: true } }),
+      { label: 'chatMatchLookup' },
+    );
 
-  return rows.reverse().map((row) => ({
-    id: row.id,
-    userId: row.userId,
-    userName: row.user.name,
-    text: row.text,
-    createdAt: row.createdAt.toISOString(),
-  }));
+    if (!match) {
+      throw new AppError(404, `Match '${matchId}' not found`);
+    }
+
+    const safeLimit = Math.max(1, Math.min(100, limit));
+    const rows = await withDbRetry(
+      () =>
+        prisma.chatMessage.findMany({
+          where: {
+            matchId,
+            moderationStatus: 'APPROVED',
+          },
+          orderBy: { createdAt: 'desc' },
+          take: safeLimit,
+          include: {
+            user: {
+              select: {
+                name: true,
+              },
+            },
+          },
+        }),
+      { label: 'chatHistoryRows' },
+    );
+
+    const res = rows.reverse().map((row) => ({
+      id: row.id,
+      userId: row.userId,
+      userName: row.user.name,
+      text: row.text,
+      createdAt: row.createdAt.toISOString(),
+    }));
+    if (canCache) {
+      chatCache.set(cacheKey, { data: res, expiresAt: Date.now() + 8_000 });
+    }
+    return res;
+  };
+
+  if (!canCache) return run();
+  const p = run().finally(() => {
+    if (chatInFlight.get(cacheKey) === p) chatInFlight.delete(cacheKey);
+  });
+  chatInFlight.set(cacheKey, p);
+  return p;
 }

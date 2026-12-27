@@ -2,14 +2,14 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { MessageSquare, Send, AlertCircle } from 'lucide-react';
-import { useAuth } from '@/providers/AuthProvider';
-import { ApiClientError, api } from '@/services/api';
-import { ChatMessageItem } from '@/types';
-import { formatTime } from '@/lib/utils';
+import { AlertCircle, MessageSquare, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { formatTime } from '@/lib/utils';
+import { useAuth } from '@/providers/AuthProvider';
+import { ApiClientError, api } from '@/services/api';
+import { ChatMessageItem } from '@/types';
 
 interface FanChatPanelProps {
   matchId: string;
@@ -62,30 +62,33 @@ export function FanChatPanel({ matchId, messages, onMessageSent }: FanChatPanelP
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0">
-        <CardTitle className="flex items-center gap-2">
-          <MessageSquare className="h-4 w-4 text-[#22C55E]" aria-hidden="true" />
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <MessageSquare className="h-4 w-4 text-kb-green" aria-hidden="true" />
           Live Fan Chat
         </CardTitle>
-        <span className="text-[11px] text-[#94A3B8]">AI Moderated</span>
+        <span className="text-[11px] text-kb-muted">AI Moderated</span>
       </CardHeader>
       <CardContent className="space-y-3">
         <div
           aria-live="polite"
-          className="h-60 space-y-2 overflow-y-auto rounded-xl border border-slate-800 bg-[#111827] p-3"
+          className="h-56 space-y-2 overflow-y-auto rounded-xl border border-kb-border bg-kb-surface p-3 kb-scroll-thin"
         >
           {messages.length === 0 ? (
-            <p className="py-16 text-center text-xs text-[#94A3B8]">
+            <p className="py-16 text-center text-xs text-kb-muted">
               No messages yet. Start cheering for your team!
             </p>
           ) : (
             messages.map((msg) => (
-              <div key={msg.id} className="rounded-lg bg-[#1E293B]/70 px-3 py-2 text-xs">
+              <div
+                key={msg.id}
+                className="rounded-lg border border-kb-border/60 bg-kb-card px-3 py-2 text-xs"
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#38BDF8]">{msg.userName}</span>
-                  <span className="text-[10px] text-[#94A3B8]">{formatTime(msg.createdAt)}</span>
+                  <span className="font-semibold text-kb-cyan">{msg.userName}</span>
+                  <span className="text-[10px] text-kb-muted">{formatTime(msg.createdAt)}</span>
                 </div>
-                <p className="mt-1 break-words text-[#F8FAFC]">{msg.text}</p>
+                <p className="mt-1 break-words text-kb-text">{msg.text}</p>
               </div>
             ))
           )}
@@ -94,35 +97,42 @@ export function FanChatPanel({ matchId, messages, onMessageSent }: FanChatPanelP
         {feedback && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-200"
+            className="flex items-start gap-2 rounded-lg border border-kb-warning/40 bg-kb-warning/10 p-2.5 text-xs text-kb-warning"
           >
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{feedback}</span>
           </div>
         )}
 
         {!user ? (
-          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#111827] px-3 py-2.5 text-xs">
-            <span className="text-[#94A3B8]">Sign in to join the live chat.</span>
-            <Button asChild size="sm" variant="secondary">
+          <div className="flex items-center justify-between rounded-lg border border-kb-border bg-kb-surface px-3 py-2.5 text-xs">
+            <span className="text-kb-muted">Sign in to join the live chat.</span>
+            <Button asChild size="sm" variant="secondary" className="h-8 text-xs">
               <Link href="/auth">Sign In</Link>
             </Button>
           </div>
         ) : (
           <form onSubmit={handleSend} className="flex items-center gap-2">
-            <label htmlFor="fan-chat-input" className="sr-only">
+            <label htmlFor={`fan-chat-input-${matchId}`} className="sr-only">
               Chat message
             </label>
             <Input
-              id="fan-chat-input"
+              id={`fan-chat-input-${matchId}`}
               type="text"
               maxLength={500}
               placeholder="Say something about the match..."
               value={text}
               onChange={(e) => setText(e.target.value)}
               disabled={sending}
+              className="h-9 text-xs"
             />
-            <Button type="submit" size="icon" disabled={sending} aria-label="Send message">
+            <Button
+              type="submit"
+              size="icon"
+              disabled={sending}
+              aria-label="Send message"
+              className="h-9 w-9 shrink-0"
+            >
               <Send className="h-4 w-4" aria-hidden="true" />
             </Button>
           </form>

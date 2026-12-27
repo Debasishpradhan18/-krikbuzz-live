@@ -16,6 +16,15 @@ const mockUsers = new Map<string, MockUser>();
 let idCounter = 1;
 
 vi.mock('../src/config/db.js', () => ({
+  withDbRetry: async <T>(op: () => Promise<T>) => op(),
+  probeDbHealth: async () => ({
+    status: 'connected' as const,
+    latencyMs: 1,
+    retryCount: 0,
+    totalFailures: 0,
+    lastHealthyAt: null,
+    lastErrorAt: null,
+  }),
   prisma: {
     user: {
       findUnique: vi.fn(async ({ where }: { where: { email?: string; id?: string } }) => {

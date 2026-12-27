@@ -33,10 +33,20 @@ This document maintains an accurate, transparent record of how AI tools were use
 
 ## 5. Manual & Automated Verification Performed
 
-- Ran `npm --prefix backend run prisma:generate` (`v6.19.3`) and offline SQL schema diff generation.
-- Ran `npm --prefix backend run build` (`tsc`) and `npm --prefix backend test` (`vitest run`: 7 test files, 27 tests passing using stateful in-memory Prisma mocks and mocked Gemini responses).
+- Ran `npm --prefix backend run prisma:generate` (`v6.19.3`), `npx prisma validate`, `npm --prefix backend run prisma:deploy`, and `npm --prefix backend run prisma:seed` against live Neon PostgreSQL 18.7 (`DATABASE_URL` pooled + `DIRECT_URL` direct).
+- Ran `npm --prefix backend run build` (`tsc`) and `npm --prefix backend test` (`vitest run`: 7 test files, 27 tests passing).
 - Ran `npm --prefix frontend run typecheck` and `npm --prefix frontend run build` (`next build`).
-- **Pending Live Verification**: Live PostgreSQL migrations/seeding, live Gemini API calls, live `scripts/contract-smoke.mjs`, and live 50-client `scripts/ws-load-test.mjs` require configuring `DATABASE_URL` and `GEMINI_API_KEY` and starting/deploying the runtime services.
+- Ran live integration verification against the unified gateway (`http://127.0.0.1:8080`):
+  - `scripts/contract-smoke.mjs`: passed all mandatory REST contracts.
+  - `scripts/ws-load-test.mjs`: 50 simultaneous WebSocket clients received live ball delivery (`8ms` fanout spread) and verified ordered zero-duplicate `?since=` reconnect replay.
+  - Verified live Gemini API (`gemini-2.5-flash`) commentary persistence, live chat moderation (`201`/`422`/`503` fail-closed + `429` rate limit), and grounded Q&A with prompt-injection refusal.
+- **Fixes Applied During Live Neon/Gemini Testing**:
+  - Updated `schema.prisma` to support `directUrl = env("DIRECT_URL")` for Neon migrations, added `pgbouncer=true`, `connect_timeout=15`, `pool_timeout=20`, `connection_limit=10` runtime handling in `db.ts`, and replaced sequential player upserts with `createMany` to avoid Prisma's 5s interactive transaction timeout over remote connections.
+  - Refactored `simulateNextBall` writes to an atomic single-round-trip `prisma.$transaction(ops)` batch and moved `submitPrediction` serialization onto `runWithMatchLock` to eliminate PgBouncer `P2028` interactive transaction contention.
+  - Fixed `runWithMatchLock` promise cleanup (`settled`) so transient errors cannot trigger unhandled rejections, added `wsHub` match-lookup coalescing to avoid DB pool bursts on 50 simultaneous WS connections, and added a 20s `RESOURCE_EXHAUSTED` cooldown in `commentaryService.ts` to protect chat moderation and `/ask` from free-tier 15 RPM exhaustion.
+
+- **Unit & Security Test Suite Update**: Updated Vitest + Supertest + `ws` automated tests to **9 test files / 41 passing tests**, adding Phase 1 Cricket Provider adapter tests, Phase 3 Security Hardening (`HS256` pinning, `trust proxy`, rate limiter bounding, WS per-IP/payload/rate limits, nested XSS sanitization), Phase 4 AI Quota/Cache & `MatchInsights` grounding tests, and `/api/health/ready` readiness tests.
+- **Production Hardening Fixes Caught During Verification**: Added iterative two-pass `<script>` block stripping in `sanitizeChatText`, `clearSimulationHooks()` isolation in `matchEngine.ts`, reference-counted `ipClients` cleanup on double WebSocket `error`/`close` events in `wsHub.ts`, and `AiQuotaManager` headroom reservation so 2.5s simulator commentary never exhausts interactive Gemini Q&A/insights/moderation quota.
 
 ## 6. AI-Related Limitations
 

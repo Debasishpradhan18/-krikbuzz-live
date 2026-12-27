@@ -60,6 +60,11 @@ cp frontend/.env.example frontend/.env.local
 | `ADMIN_PASSWORD` | Seeded admin password | `AdminPassword123` |
 | `DEMO_FAN_EMAIL` | Seeded demo fan email | `fan@krikbuzz.live` |
 | `DEMO_FAN_PASSWORD` | Seeded demo fan password | `FanPassword123` |
+| `CRICKET_API_PROVIDER` | Optional external cricket provider (`none` \| `cricketdata` \| `sportmonks`) | `none` |
+| `CRICKET_API_KEY` | CricketData.org API key (when `CRICKET_API_PROVIDER=cricketdata`) | *optional* |
+| `SPORTMONKS_API_TOKEN` | Sportmonks API token (when `CRICKET_API_PROVIDER=sportmonks`) | *optional* |
+| `CRICKET_POLL_INTERVAL_MS` | Live cricket API polling interval (min 15000 ms) | `45000` |
+| `CRICKET_DAILY_HIT_LIMIT` | Daily request budget cap for external provider | `90` |
 
 #### Frontend Environment Variables (`frontend/.env.local`)
 
@@ -122,6 +127,10 @@ npm run start:unified
 ### Required REST Endpoints
 
 - `GET /api/health` → `{ "status": "ok" }`
+- `GET /api/health/ready` → Readiness status including PostgreSQL connectivity check, WebSocket client count, Cricket provider mode, and AI quota snapshot
+- `GET /api/cricket/status` → Public cricket integration mode (`demo_only` or `live_api_enabled`) without exposing API credentials
+- `GET /api/matches/:id/insights` → Grounded match situation analysis, chase summary, top performer insights, and 3 highlights
+- `POST /api/admin/cricket/sync` → Admin-only manual sync trigger for configured external cricket API provider
 - `POST /api/auth/signup` → `{ email, password, name }` → `201` `{ token, user }` (always `role: "fan"`)
 - `POST /api/auth/login` → `{ email, password }` → `200` `{ token, user }`
 - `GET /api/auth/me` → `Authorization: Bearer <token>` → `200` `{ user }`
@@ -169,9 +178,15 @@ npm run test:ws-load
 
 ## Feature Completion & Verification Status
 
-- **Implemented & Verified via Vitest/Supertest/In-Memory DB & Mocked AI (27/27 tests)**: M1 Auth & RBAC, M2 Cricket Engine & Cycles, M3 Native WebSockets (50-client fanout + race-condition replay), M4 Predictions & Leaderboard, M5 Fan Chat & Rate Limit/Moderation, M6 Async Commentary Queue & Grounded Ask the Match, plus Next.js Production Build (`next build`).
-- **Pending Live Environment Verification**: Database migration execution against live Neon/PostgreSQL (`prisma migrate deploy` + `seed`), live Gemini API verification, and production deployment smoke/load runs (`scripts/contract-smoke.mjs`, `scripts/ws-load-test.mjs`) once `DATABASE_URL` and `GEMINI_API_KEY` are supplied.
-- **Bonus Features (G1, G2, B1–B3)**: Deferred until mandatory M1–M7 live deployment checks are complete.
+- **Implemented & Verified via Vitest/Supertest/Native WS Suite (9 files, 41/41 tests)**: M1 Auth & RBAC, M2 Cricket Engine & Cycles, M3 Native WebSockets (50-client fanout + concurrent replay-to-live transition), M4 Predictions & Leaderboard, M5 Fan Chat & Rate Limit/Moderation, M6 Async Commentary Queue, Grounded Insights & Ask the Match, Phase 1 Real Cricket Provider Adapter (`cricketdata` / `sportmonks` isolated from `demo`), and Phase 3 Security Hardening (`HS256` JWT pinning, bounded IP rate limiting, WS per-IP cap/payload/rate controls, nested XSS stripping).
+- **Production Deployment Guide**: See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md), [Dockerfile](./Dockerfile), and [render.yaml](./render.yaml) for Neon + Render + Docker instructions.
+- **Verified Live Against Neon PostgreSQL + Google Gemini + Unified Gateway (`http://localhost:8080`)**:
+  - Prisma schema validation, `prisma migrate deploy` (`20261225000000_init`), and idempotent `prisma:seed` completed against Neon PostgreSQL 18.7.
+  - `npm run test:contracts` (`scripts/contract-smoke.mjs`) passed across all mandatory endpoints.
+  - `npm run test:ws-load` (`scripts/ws-load-test.mjs`) passed with 50 simultaneous WebSocket clients (`8ms` fanout spread) and zero-gap/zero-duplicate `?since=` reconnect replay.
+  - Live E2E check verified frontend SSR routes (`/`, `/auth`, `/matches/demo`), auto-simulator continuity, prediction locking, real-time Gemini moderation (`201` safe / `422` abuse / `429` 10s rate limit / `503` fail-closed on quota exhaustion), persisted Gemini AI commentary, and grounded Q&A with prompt-injection refusal.
+- **Next Deployment Step**: Deploy to Render (via [render.yaml](./render.yaml)) or Vercel + persistent backend host and run `npm run test:contracts` and `npm run test:ws-load` against the public `https://` / `wss://` URL.
+- **Bonus Features (G1, G2, B1–B3)**: Not implemented yet; mandatory M1–M7 features prioritized first.
 
 ---
 

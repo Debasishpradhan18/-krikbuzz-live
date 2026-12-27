@@ -1,254 +1,459 @@
 'use client';
 
-import { RefreshCw, Play, Wifi, WifiOff } from 'lucide-react';
-import { BallEvent, MatchSummary, WsConnectionStatus } from '@/types';
+import React from 'react';
+import { motion } from 'framer-motion';
+import {
+  Activity,
+  Clock,
+  FlaskConical,
+  MapPin,
+  Radio,
+  RefreshCw,
+  WifiOff,
+} from 'lucide-react';
+import { TeamBadge } from '@/components/TeamBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { formatTime } from '@/lib/utils';
+import { Card } from '@/components/ui/card';
+import {
+  formatRelativeAge,
+  getDataFreshnessState,
+  getTeamMeta,
+  getTeamScoreLine,
+} from '@/lib/cricketUi';
+import { cn } from '@/lib/utils';
+import { BallEvent, MatchSummary, WsConnectionStatus } from '@/types';
+
+export function getBallPillLabel(ball: BallEvent): {
+  text: string;
+  className: string;
+} {
+  if (ball.isWicket) {
+    return {
+      text: ball.runs > 0 ? `W+${ball.runs}` : 'W',
+      className: 'bg-kb-live text-white border-kb-live font-bold',
+    };
+  }
+  if (ball.extraType === 'WIDE') {
+    const total = ball.runs + ball.extras;
+    return {
+      text: total > 1 ? `WD+${total - 1}` : 'WD',
+      className: 'bg-kb-warning/20 text-kb-warning border-kb-warning/45 font-semibold',
+    };
+  }
+  if (ball.extraType === 'NO_BALL') {
+    const total = ball.runs + ball.extras;
+    return {
+      text: total > 1 ? `NB+${total - 1}` : 'NB',
+      className: 'bg-kb-warning/20 text-kb-warning border-kb-warning/45 font-semibold',
+    };
+  }
+  if (ball.extras > 0 && ball.runs === 0) {
+    return {
+      text: `E${ball.extras}`,
+      className: 'bg-kb-warning/20 text-kb-warning border-kb-warning/45 font-semibold',
+    };
+  }
+  if (ball.runs === 6) {
+    return {
+      text: '6',
+      className: 'bg-kb-green/20 text-kb-green border-kb-green/50 font-bold',
+    };
+  }
+  if (ball.runs === 4) {
+    return {
+      text: '4',
+      className: 'bg-kb-cyan/20 text-kb-cyan border-kb-cyan/50 font-bold',
+    };
+  }
+  if (ball.runs === 0) {
+    return {
+      text: '•',
+      className: 'bg-kb-elevated text-kb-muted border-kb-border font-medium',
+    };
+  }
+  return {
+    text: String(ball.runs),
+    className: 'bg-sky-500/15 text-sky-400 border-sky-500/35 font-semibold',
+  };
+}
 
 interface LiveScoreboardProps {
   match: MatchSummary;
   recentBalls: BallEvent[];
-  connectionStatus: WsConnectionStatus;
+  wsStatus: WsConnectionStatus;
   lastUpdatedAt: string | null;
-  onManualReconnect: () => void;
-  isAdmin: boolean;
-  onAdminSimulate?: () => void;
-  simulating?: boolean;
-}
-
-export function getBallPillLabel(ball: BallEvent): { text: string; className: string } {
-  if (ball.isWicket) {
-    return { text: 'W', className: 'bg-[#EF4444] text-white border-red-400/50' };
-  }
-  if (ball.extraType === 'WIDE') {
-    return { text: `${ball.extras}wd`, className: 'bg-amber-500/20 text-[#F59E0B] border-amber-500/40' };
-  }
-  if (ball.extraType === 'NO_BALL') {
-    return {
-      text: `${ball.runs + ball.extras}nb`,
-      className: 'bg-amber-500/20 text-[#F59E0B] border-amber-500/40',
-    };
-  }
-  if (ball.runs === 6) {
-    return { text: '6', className: 'bg-[#22C55E] text-[#052E16] border-emerald-400/50 font-bold' };
-  }
-  if (ball.runs === 4) {
-    return { text: '4', className: 'bg-[#38BDF8] text-[#082F49] border-sky-400/50 font-bold' };
-  }
-  if (ball.runs === 0) {
-    return { text: '•', className: 'bg-slate-800 text-[#94A3B8] border-slate-700' };
-  }
-  return { text: String(ball.runs), className: 'bg-slate-700/70 text-[#F8FAFC] border-slate-600' };
-}
-
-function ConnectionIndicator({
-  status,
-  onReconnect,
-}: {
-  status: WsConnectionStatus;
   onReconnect: () => void;
-}) {
-  if (status === 'live') {
-    return (
-      <Badge variant="live" aria-label="Connection status: Live">
-        <span className="h-2 w-2 rounded-full bg-[#EF4444] animate-pulse" aria-hidden="true" />
-        Live
-      </Badge>
-    );
-  }
-  if (status === 'synchronizing') {
-    return (
-      <Badge variant="info" aria-label="Connection status: Synchronizing">
-        <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
-        Synchronizing
-      </Badge>
-    );
-  }
-  if (status === 'reconnecting') {
-    return (
-      <Badge variant="warning" aria-label="Connection status: Reconnecting">
-        <Wifi className="h-3 w-3" aria-hidden="true" />
-        Reconnecting
-      </Badge>
-    );
-  }
-  return (
-    <div className="flex items-center gap-2">
-      <Badge variant="muted" aria-label="Connection status: Offline">
-        <WifiOff className="h-3 w-3 text-[#EF4444]" aria-hidden="true" />
-        Offline
-      </Badge>
-      <Button type="button" size="sm" variant="outline" onClick={onReconnect}>
-        Retry
-      </Button>
-    </div>
-  );
 }
 
 export function LiveScoreboard({
   match,
   recentBalls,
-  connectionStatus,
+  wsStatus,
   lastUpdatedAt,
-  onManualReconnect,
-  isAdmin,
-  onAdminSimulate,
-  simulating,
+  onReconnect,
 }: LiveScoreboardProps) {
-  const lastSixBalls = recentBalls.slice(-6);
-  const runsNeeded =
-    match.score.target !== null && match.score.target !== undefined
+  const isDemo = match.source === 'DEMO' || match.isSimulated;
+  const freshness = getDataFreshnessState(match);
+  const metaA = getTeamMeta(match.teamA);
+  const metaB = getTeamMeta(match.teamB);
+  const scoreA = getTeamScoreLine(match, match.teamA);
+  const scoreB = getTeamScoreLine(match, match.teamB);
+
+  const runsRemaining =
+    match.score.target && match.score.target > 0
       ? Math.max(0, match.score.target - match.score.runs)
       : null;
 
+  const isBattingA = match.battingTeam?.toLowerCase() === match.teamA.toLowerCase();
+  const isBattingB = match.battingTeam?.toLowerCase() === match.teamB.toLowerCase();
+
+  const verifiedRecent = recentBalls
+    .filter((b) => !(b as unknown as { externalBallKey?: string }).externalBallKey?.includes(':snap:'))
+    .slice(0, 12);
+
+  const latestBall = verifiedRecent[verifiedRecent.length - 1] ?? null;
+  const latestEventCallout =
+    latestBall && match.status === 'LIVE'
+      ? latestBall.isWicket
+        ? { label: `WICKET · ${latestBall.batter}`, tone: 'wicket' as const, seq: latestBall.seq }
+        : latestBall.runs === 6
+          ? { label: `MAXIMUM SIX · ${latestBall.batter}`, tone: 'six' as const, seq: latestBall.seq }
+          : latestBall.runs === 4
+            ? { label: `BOUNDARY FOUR · ${latestBall.batter}`, tone: 'four' as const, seq: latestBall.seq }
+            : null
+      : null;
+
+  // Deduplicate crease batters strictly by id + normalized name
+  const creaseBatters: NonNullable<typeof match.striker>[] = [];
+  if (match.status === 'LIVE') {
+    const seenCreaseKeys = new Set<string>();
+    for (const candidate of [match.striker, match.nonStriker]) {
+      if (!candidate || candidate.isOut) continue;
+      const key = `${candidate.id}|${candidate.name.trim().toLowerCase()}`;
+      if (seenCreaseKeys.has(candidate.id) || seenCreaseKeys.has(candidate.name.trim().toLowerCase())) {
+        continue;
+      }
+      seenCreaseKeys.add(candidate.id);
+      seenCreaseKeys.add(candidate.name.trim().toLowerCase());
+      seenCreaseKeys.add(key);
+      creaseBatters.push(candidate);
+    }
+  }
+
+  const connLabel = (() => {
+    if (wsStatus === 'offline') return { text: 'Offline', variant: 'muted' as const };
+    if (wsStatus === 'reconnecting') return { text: 'Reconnecting', variant: 'warning' as const };
+    if (wsStatus === 'synchronizing') return { text: 'Updating', variant: 'info' as const };
+    return { text: freshness.label, variant: freshness.tone === 'live' ? ('live' as const) : freshness.tone === 'green' ? ('success' as const) : freshness.tone === 'warning' ? ('warning' as const) : freshness.tone === 'cyan' ? ('info' as const) : ('muted' as const) };
+  })();
+
+  const verifiedSyncTime = match.lastSyncedAt || lastUpdatedAt;
+
   return (
-    <Card className="overflow-hidden border-slate-800 bg-[#111827]">
-      <CardContent className="p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <ConnectionIndicator status={connectionStatus} onReconnect={onManualReconnect} />
-            <Badge variant="default">
-              Cycle #{match.currentCycleNumber ?? 1} · Innings {match.currentInnings}
+    <Card className="overflow-hidden border-kb-border">
+      {/* Subtle dual-team top accent bar */}
+      <div
+        className="h-1 w-full"
+        style={{
+          background: `linear-gradient(90deg, ${metaA.accentColor}, ${metaB.accentColor})`,
+        }}
+      />
+
+      <div className="p-4 sm:p-5 space-y-4">
+        {/* Top Meta Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Badge variant={connLabel.variant}>
+              {wsStatus === 'offline' ? (
+                <WifiOff className="h-3 w-3" aria-hidden="true" />
+              ) : isDemo ? (
+                <FlaskConical className="h-3 w-3" aria-hidden="true" />
+              ) : wsStatus === 'live' ? (
+                <Radio className="h-3 w-3 animate-pulse" aria-hidden="true" />
+              ) : (
+                <Activity className="h-3 w-3" aria-hidden="true" />
+              )}
+              {connLabel.text}
             </Badge>
-            <span className="text-xs text-[#94A3B8]">
-              T20 Match #{match.id}
-              {lastUpdatedAt ? ` · Updated ${formatTime(lastUpdatedAt)}` : ''}
+
+            <span className="rounded bg-kb-elevated px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-kb-cyan border border-kb-border">
+              {(match.matchType ?? 'T20').toUpperCase()}
             </span>
-          </div>
 
-          {isAdmin && onAdminSimulate && (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={onAdminSimulate}
-              disabled={simulating}
-            >
-              <Play className="mr-1.5 h-3.5 w-3.5 text-[#22C55E]" aria-hidden="true" />
-              {simulating ? 'Simulating...' : 'Trigger Ball (Admin)'}
-            </Button>
-          )}
-        </div>
-
-        <div className="mt-5 grid gap-6 lg:grid-cols-12 lg:items-center">
-          <div className="lg:col-span-6">
-            <div className="flex items-baseline justify-between gap-4 sm:justify-start">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#22C55E]">
-                  Batting · {match.battingTeam}
-                </p>
-                <div className="mt-1 flex items-baseline gap-3">
-                  <span
-                    className="text-4xl font-extrabold tracking-tight tabular-nums text-[#F8FAFC] sm:text-5xl"
-                    aria-live="polite"
-                  >
-                    {match.score.runs}/{match.score.wickets}
-                  </span>
-                  <span className="text-lg font-semibold tabular-nums text-[#94A3B8]">
-                    ({match.score.overs} ov)
-                  </span>
-                </div>
-              </div>
-
-              <div className="text-right sm:ml-6 sm:text-left">
-                <p className="text-xs font-medium uppercase tracking-wider text-[#94A3B8]">
-                  vs {match.bowlingTeam}
-                </p>
-                <p className="mt-1 text-sm font-semibold tabular-nums text-[#38BDF8]">
-                  CRR {match.score.runRate.toFixed(2)}
-                </p>
-                {match.score.target !== null && match.score.target !== undefined && (
-                  <p className="mt-0.5 text-xs tabular-nums text-[#F59E0B]">
-                    Target {match.score.target} · Need {runsNeeded} · RRR{' '}
-                    {match.score.requiredRunRate?.toFixed(2) ?? '0.00'}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {match.resultText && (
-              <p className="mt-3 text-xs text-[#94A3B8]">
-                Previous Cycle: <span className="text-[#F8FAFC]">{match.resultText}</span>
-              </p>
+            {match.seriesName && (
+              <span className="text-xs font-medium text-kb-muted truncate">
+                {match.seriesName}
+              </span>
             )}
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:col-span-6">
-            <div className="rounded-xl border border-slate-800 bg-[#1E293B] p-3.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                At The Crease
-              </p>
-              <div className="mt-2 space-y-1.5 text-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-[#F8FAFC]">
-                    {match.striker ? `${match.striker.name} *` : 'Waiting...'}
-                  </span>
-                  <span className="shrink-0 tabular-nums text-[#22C55E]">
-                    {match.striker ? `${match.striker.runs} (${match.striker.balls})` : '—'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[#94A3B8]">
-                  <span className="truncate">
-                    {match.nonStriker ? match.nonStriker.name : '—'}
-                  </span>
-                  <span className="shrink-0 tabular-nums">
-                    {match.nonStriker ? `${match.nonStriker.runs} (${match.nonStriker.balls})` : '—'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800 bg-[#1E293B] p-3.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Current Bowler
-              </p>
-              <div className="mt-2 space-y-1.5 text-sm">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-[#F8FAFC]">
-                    {match.currentBowler?.name ?? 'Waiting...'}
-                  </span>
-                  <span className="shrink-0 tabular-nums text-[#38BDF8]">
-                    {match.currentBowler
-                      ? `${match.currentBowler.wickets}/${match.currentBowler.runsConceded}`
-                      : '—'}
-                  </span>
-                </div>
-                <p className="text-xs tabular-nums text-[#94A3B8]">
-                  {match.currentBowler
-                    ? `${match.currentBowler.overs} ov · Econ ${match.currentBowler.economy.toFixed(2)}`
-                    : 'No balls bowled yet'}
-                </p>
-              </div>
-            </div>
+          <div className="flex items-center gap-2 text-[11px] text-kb-muted flex-wrap">
+            {latestEventCallout && (
+              <motion.span
+                key={`callout-${latestEventCallout.seq}`}
+                initial={{ scale: 0.92, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={{ duration: 0.22 }}
+                className={cn(
+                  'rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider',
+                  latestEventCallout.tone === 'wicket'
+                    ? 'border-kb-live bg-kb-live/20 text-kb-live'
+                    : latestEventCallout.tone === 'six'
+                      ? 'border-kb-green bg-kb-green/20 text-kb-green'
+                      : 'border-kb-cyan bg-kb-cyan/20 text-kb-cyan',
+                )}
+              >
+                {latestEventCallout.label}
+              </motion.span>
+            )}
+            <span className="inline-flex items-center gap-1">
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              {verifiedSyncTime ? `Updated ${formatRelativeAge(verifiedSyncTime)}` : freshness.detail}
+            </span>
+            {(wsStatus === 'offline' || wsStatus === 'reconnecting') && (
+              <Button size="sm" variant="outline" onClick={onReconnect} className="h-7 px-2 text-[11px]">
+                <RefreshCw className="mr-1 h-3 w-3" />
+                Reconnect
+              </Button>
+            )}
           </div>
         </div>
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
-          <span className="text-xs font-medium uppercase tracking-wider text-[#94A3B8]">
-            Recent Deliveries
-          </span>
-          {lastSixBalls.length === 0 ? (
-            <span className="text-xs text-[#94A3B8]">Waiting for next delivery...</span>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2" aria-label="Last six deliveries">
-              {lastSixBalls.map((ball) => {
-                const pill = getBallPillLabel(ball);
-                return (
-                  <span
-                    key={ball.seq}
-                    title={`Seq #${ball.seq} · ${ball.over}.${ball.ball} · ${ball.batter} vs ${ball.bowler}`}
-                    className={`inline-flex h-8 min-w-[2rem] items-center justify-center rounded-full border px-2 text-xs tabular-nums ${pill.className}`}
-                  >
-                    {pill.text}
-                  </span>
-                );
-              })}
+        {/* Dual-Team Main Scoreboard */}
+        <div className="grid gap-4 rounded-xl border border-kb-border bg-kb-surface/90 p-3.5 sm:grid-cols-2 sm:p-4">
+          {[
+            { name: match.teamA, logo: match.teamALogo, score: scoreA, active: isBattingA, meta: metaA },
+            { name: match.teamB, logo: match.teamBLogo, score: scoreB, active: isBattingB, meta: metaB },
+          ].map((team) => (
+            <div
+              key={team.name}
+              className={cn(
+                'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 transition-colors',
+                team.active && match.status === 'LIVE'
+                  ? 'border-kb-green/45 bg-kb-elevated/70'
+                  : 'border-kb-border/60 bg-kb-card/60',
+              )}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <TeamBadge name={team.name} logoUrl={team.logo} size="lg" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-kb-text truncate sm:text-base">
+                      {team.name}
+                    </span>
+                    {team.active && match.status === 'LIVE' && (
+                      <span className="rounded bg-kb-green/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-kb-green">
+                        Batting
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] font-medium text-kb-muted">
+                    {team.meta.code}
+                    {team.score && team.active
+                      ? ` • CRR ${match.score.runRate.toFixed(2)}`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+
+              <motion.div
+                key={`${team.name}-${team.score?.runs ?? 'x'}-${team.score?.wickets ?? 'x'}-${team.score?.overs ?? 'x'}`}
+                initial={{ opacity: 0.7, y: -2 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18 }}
+                className="text-right shrink-0"
+              >
+                {team.score ? (
+                  <>
+                    <p className="font-score text-3xl font-extrabold leading-none tracking-tight text-kb-text sm:text-4xl">
+                      {team.score.runs}/{team.score.wickets}
+                    </p>
+                    <p className="mt-1 font-score text-sm font-semibold text-kb-muted">
+                      {team.score.overs} ov
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-xs font-medium text-kb-muted">
+                    {match.status === 'UPCOMING' ? 'Scheduled' : 'Yet to bat'}
+                  </p>
+                )}
+              </motion.div>
             </div>
-          )}
+          ))}
         </div>
-      </CardContent>
+
+        {/* Equation / Rate KPI Strip & Match Status */}
+        <div className="flex flex-col gap-2.5 rounded-xl border border-kb-border/80 bg-kb-surface px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-0.5 min-w-0">
+            <p className="text-xs font-semibold text-kb-cyan sm:text-sm">
+              {match.resultText ||
+                (runsRemaining !== null && runsRemaining > 0 && match.status === 'LIVE'
+                  ? `${match.battingTeam} need ${runsRemaining} runs to win${
+                      match.remainingBalls ? ` from ${match.remainingBalls} remaining balls` : ''
+                    }`
+                  : isDemo
+                    ? `Demo Simulator Cycle #${match.currentCycleNumber ?? 1} • Innings ${match.currentInnings}`
+                    : `${match.battingTeam} at the crease`)}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-kb-muted">
+              {match.tossText && <span>{match.tossText}</span>}
+              {match.venue && (
+                <span className="inline-flex items-center gap-1">
+                  <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {match.venue}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0 tabular-nums">
+            <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+              <p className="text-[10px] uppercase text-kb-muted">CRR</p>
+              <p className="font-score text-sm font-bold text-kb-green">
+                {match.score.runRate.toFixed(2)}
+              </p>
+            </div>
+            {match.score.target && (
+              <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+                <p className="text-[10px] uppercase text-kb-muted">Target</p>
+                <p className="font-score text-sm font-bold text-kb-text">
+                  {match.score.target}
+                </p>
+              </div>
+            )}
+            {match.score.requiredRunRate !== null && match.score.requiredRunRate !== undefined && (
+              <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+                <p className="text-[10px] uppercase text-kb-muted">RRR</p>
+                <p className="font-score text-sm font-bold text-kb-warning">
+                  {match.score.requiredRunRate.toFixed(2)}
+                </p>
+              </div>
+            )}
+            {match.remainingBalls !== null && match.remainingBalls !== undefined && (
+              <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+                <p className="text-[10px] uppercase text-kb-muted">Balls Left</p>
+                <p className="font-score text-sm font-bold text-kb-cyan">
+                  {match.remainingBalls}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Crease Trio: Current Batters & Bowler */}
+        {(creaseBatters.length > 0 || match.currentBowler) && (
+          <div className="grid gap-3 md:grid-cols-2">
+            {/* Batters at crease */}
+            <div className="rounded-xl border border-kb-border bg-kb-surface p-3">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
+                <span>At The Crease</span>
+                <span className="tabular-nums">R (B) • 4s / 6s • SR</span>
+              </div>
+              <div className="space-y-1.5">
+                {creaseBatters.length === 0 ? (
+                  <p className="text-xs text-kb-muted">Innings break or batters unavailable.</p>
+                ) : (
+                  creaseBatters.map((batter, idx) => (
+                    <div
+                      key={batter.id || batter.name}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-semibold text-kb-text truncate">
+                        {batter.name}
+                        {idx === 0 && (
+                          <span className="ml-1 text-kb-green" title="On strike">
+                            *
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-score text-sm font-bold text-kb-text tabular-nums shrink-0">
+                        {batter.runs}{' '}
+                        <span className="font-sans text-[11px] font-normal text-kb-muted">
+                          ({batter.balls}) · {batter.fours}x4 · {batter.sixes}x6 ·{' '}
+                          {batter.strikeRate.toFixed(1)}
+                        </span>
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+              {(match.partnership || match.lastWicketText) && (
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 border-t border-kb-border/60 pt-1.5 text-[11px] text-kb-muted">
+                  {match.partnership && (
+                    <span>
+                      Partnership:{' '}
+                      <strong className="text-kb-text">
+                        {match.partnership.runs} ({match.partnership.balls})
+                      </strong>
+                    </span>
+                  )}
+                  {match.lastWicketText && <span>Last Wkt: {match.lastWicketText}</span>}
+                </div>
+              )}
+            </div>
+
+            {/* Active Bowler */}
+            <div className="rounded-xl border border-kb-border bg-kb-surface p-3 flex flex-col justify-between">
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-kb-muted">
+                  <span>Current Bowling Attack</span>
+                  <span className="tabular-nums">O-M-R-W • Econ</span>
+                </div>
+                <div className="space-y-1.5">
+                  {[match.currentBowler, match.otherBowler].filter(Boolean).map((bw, idx) => (
+                    <div
+                      key={bw!.id || bw!.name}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-semibold text-kb-text truncate">
+                        {bw!.name}
+                        {idx === 0 && <span className="ml-1 text-kb-cyan">*</span>}
+                      </span>
+                      <span className="font-score text-sm font-bold text-kb-text tabular-nums shrink-0">
+                        {bw!.overs}-{bw!.maidens ?? 0}-{bw!.runsConceded}-{bw!.wickets}{' '}
+                        <span className="font-sans text-[11px] font-normal text-kb-muted">
+                          (Econ {bw!.economy.toFixed(2)})
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Recent Deliveries Strip */}
+        {(verifiedRecent.length > 0 || match.recentOversText) && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-kb-border/70 pt-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-kb-muted shrink-0">
+              Recent Balls
+            </span>
+            {verifiedRecent.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {verifiedRecent.map((b) => {
+                  const pill = getBallPillLabel(b);
+                  return (
+                    <span
+                      key={b.seq}
+                      title={`${b.over}.${b.ball} • ${b.bowler} to ${b.batter}`}
+                      className={cn(
+                        'inline-flex h-7 min-w-[1.85rem] items-center justify-center rounded-full border px-1.5 text-[11px] tabular-nums',
+                        pill.className,
+                      )}
+                    >
+                      {pill.text}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="font-mono text-xs text-kb-text">{match.recentOversText}</span>
+            )}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }

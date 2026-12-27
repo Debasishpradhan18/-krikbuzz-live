@@ -4,15 +4,15 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1120] disabled:pointer-events-none disabled:opacity-50',
+  'inline-flex items-center justify-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan focus-visible:ring-offset-2 focus-visible:ring-offset-kb-bg disabled:pointer-events-none disabled:opacity-50',
   {
     variants: {
       variant: {
-        default: 'bg-[#22C55E] text-[#052E16] hover:bg-[#16A34A] font-semibold',
-        secondary: 'bg-[#1E293B] text-[#F8FAFC] border border-slate-700 hover:bg-slate-800',
-        outline: 'border border-slate-700 bg-transparent text-[#F8FAFC] hover:bg-slate-800/70',
-        ghost: 'text-[#94A3B8] hover:bg-slate-800/60 hover:text-[#F8FAFC]',
-        destructive: 'bg-[#EF4444] text-white hover:bg-red-600',
+        default: 'bg-kb-green text-kb-green-ink hover:opacity-90 font-semibold',
+        secondary: 'bg-kb-elevated text-kb-text border border-kb-border hover:bg-kb-elevated/80',
+        outline: 'border border-kb-border bg-transparent text-kb-text hover:bg-kb-elevated/70',
+        ghost: 'text-kb-muted hover:bg-kb-elevated/60 hover:text-kb-text',
+        destructive: 'bg-kb-live text-white hover:opacity-90',
       },
       size: {
         default: 'h-10 px-4 py-2',

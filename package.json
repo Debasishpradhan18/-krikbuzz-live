@@ -16,5 +16,8 @@
     "prisma:generate": "npm --prefix backend run prisma:generate",
     "prisma:migrate": "npm --prefix backend run prisma:migrate",
     "prisma:seed": "npm --prefix backend run prisma:seed"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1"
   }
 }

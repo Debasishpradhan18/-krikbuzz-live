@@ -42,21 +42,10 @@ export const DEFAULT_SQUADS: SeedPlayerDef[] = [
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
 export async function ensureSquadsExist(db: DbClient = prisma): Promise<void> {
-  for (const player of DEFAULT_SQUADS) {
-    await db.player.upsert({
-      where: {
-        team_name: {
-          team: player.team,
-          name: player.name,
-        },
-      },
-      update: {
-        role: player.role,
-        battingOrder: player.battingOrder,
-      },
-      create: player,
-    });
-  }
+  await db.player.createMany({
+    data: DEFAULT_SQUADS,
+    skipDuplicates: true,
+  });
 }
 
 export async function initializeInnings(
@@ -69,13 +58,26 @@ export async function initializeInnings(
     target: number | null;
   },
 ) {
+  const expectedBatNames = DEFAULT_SQUADS.filter((p) => p.team === params.battingTeam).map(
+    (p) => p.name,
+  );
+  const expectedBowlNames = DEFAULT_SQUADS.filter((p) => p.team === params.bowlingTeam).map(
+    (p) => p.name,
+  );
+
   const battingPlayers = await tx.player.findMany({
-    where: { team: params.battingTeam },
+    where: {
+      team: params.battingTeam,
+      ...(expectedBatNames.length > 0 ? { name: { in: expectedBatNames } } : {}),
+    },
     orderBy: { battingOrder: 'asc' },
   });
 
   const bowlingPlayers = await tx.player.findMany({
-    where: { team: params.bowlingTeam },
+    where: {
+      team: params.bowlingTeam,
+      ...(expectedBowlNames.length > 0 ? { name: { in: expectedBowlNames } } : {}),
+    },
     orderBy: { battingOrder: 'asc' },
   });
 
@@ -158,30 +160,33 @@ export async function createNewMatchCycle(
 }
 
 export async function ensureDemoMatchExists(): Promise<void> {
-  await prisma.$transaction(async (tx) => {
-    await ensureSquadsExist(tx);
+  await ensureSquadsExist(prisma);
 
-    let match = await tx.match.findUnique({ where: { id: 'demo' } });
-    if (!match) {
-      match = await tx.match.create({
-        data: {
-          id: 'demo',
-          teamA: TEAM_A_NAME,
-          teamB: TEAM_B_NAME,
-          status: 'LIVE',
-          currentInnings: 1,
-          currentSequence: 0,
-        },
-      });
-    }
+  await prisma.$transaction(
+    async (tx) => {
+      let match = await tx.match.findUnique({ where: { id: 'demo' } });
+      if (!match) {
+        match = await tx.match.create({
+          data: {
+            id: 'demo',
+            teamA: TEAM_A_NAME,
+            teamB: TEAM_B_NAME,
+            status: 'LIVE',
+            currentInnings: 1,
+            currentSequence: 0,
+          },
+        });
+      }
 
-    if (!match.currentCycleId) {
-      const latestCycle = await tx.matchCycle.findFirst({
-        where: { matchId: 'demo' },
-        orderBy: { cycleNumber: 'desc' },
-      });
-      const nextCycleNum = latestCycle ? latestCycle.cycleNumber + 1 : 1;
-      await createNewMatchCycle(tx, 'demo', match.teamA, match.teamB, nextCycleNum);
-    }
-  });
+      if (!match.currentCycleId) {
+        const latestCycle = await tx.matchCycle.findFirst({
+          where: { matchId: 'demo' },
+          orderBy: { cycleNumber: 'desc' },
+        });
+        const nextCycleNum = latestCycle ? latestCycle.cycleNumber + 1 : 1;
+        await createNewMatchCycle(tx, 'demo', match.teamA, match.teamB, nextCycleNum);
+      }
+    },
+    { timeout: 20000 },
+  );
 }

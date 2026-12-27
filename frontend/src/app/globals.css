@@ -2,13 +2,72 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+:root,
+html.dark {
+  --kb-bg: #060F1D;
+  --kb-bg-secondary: #0B1929;
+  --kb-card: #0F2033;
+  --kb-elevated: #14283D;
+  --kb-border: #22384D;
+  --kb-text: #F8FAFC;
+  --kb-text-secondary: #A6B6CB;
+  --kb-green: #00E676;
+  --kb-green-ink: #042412;
+  --kb-cyan: #00B8F5;
+  --kb-live: #FF4757;
+  --kb-warning: #F59E0B;
   color-scheme: dark;
 }
 
+html.light {
+  --kb-bg: #F3F7FB;
+  --kb-bg-secondary: #FFFFFF;
+  --kb-card: #FFFFFF;
+  --kb-elevated: #EAF1F8;
+  --kb-border: #D2DFEC;
+  --kb-text: #0B1929;
+  --kb-text-secondary: #334155;
+  --kb-green: #00A854;
+  --kb-green-ink: #FFFFFF;
+  --kb-cyan: #0284C7;
+  --kb-live: #DC2626;
+  --kb-warning: #D97706;
+  color-scheme: light;
+}
+
+html,
 body {
-  background-color: #0b1120;
-  color: #f8fafc;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+  background-color: var(--kb-bg);
+  color: var(--kb-text);
+  overflow-x: clip;
+  scroll-padding-top: 4.5rem;
   -webkit-font-smoothing: antialiased;
+}
+
+* {
+  border-color: var(--kb-border);
+}
+
+.font-score {
+  font-family: var(--font-barlow), 'Barlow Condensed', var(--font-inter), system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom slim scrollbar for match carousel & horizontal scorecards */
+.kb-scroll-thin::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.kb-scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kb-scroll-thin::-webkit-scrollbar-thumb {
+  background-color: var(--kb-border);
+  border-radius: 9999px;
 }

@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, Loader2, ShieldAlert, Trophy } from 'lucide-react';
+import { Eye, EyeOff, Loader2, ShieldAlert } from 'lucide-react';
+import { BrandLogo } from '@/components/BrandLogo';
 import { useAuth } from '@/providers/AuthProvider';
 import { useToast } from '@/providers/ToastProvider';
 import { ApiClientError } from '@/services/api';
@@ -52,7 +53,7 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
         const created = await signup(trimmedName, trimmedEmail, password);
         pushToast(`Account created! Welcome to Krikbuzz Live, ${created.name}.`, 'success');
       }
-      router.push('/matches/demo');
+      router.push('/');
     } catch (err) {
       if (err instanceof ApiClientError) {
         setError(err.message);
@@ -67,20 +68,20 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-6">
       <div className="text-center">
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-[#22C55E] text-[#052E16]">
-          <Trophy className="h-6 w-6" aria-hidden="true" />
+        <div className="mb-3 flex justify-center">
+          <BrandLogo showTagline />
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">
+        <h1 className="text-2xl font-bold tracking-tight text-kb-text">
           {mode === 'login' ? 'Sign in to Krikbuzz Live' : 'Create your fan account'}
         </h1>
-        <p className="mt-1.5 text-sm text-[#94A3B8]">
+        <p className="mt-1.5 text-sm text-kb-muted">
           Predict overs, join live fan chat, and ask the AI match assistant.
         </p>
       </div>
 
       <Card>
         <CardHeader className="pb-3">
-          <div role="tablist" aria-label="Authentication mode" className="grid grid-cols-2 gap-1 rounded-lg bg-[#111827] p-1">
+          <div role="tablist" aria-label="Authentication mode" className="grid grid-cols-2 gap-1 rounded-lg bg-kb-surface p-1 border border-kb-border">
             <button
               type="button"
               role="tab"
@@ -89,10 +90,10 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
                 setMode('login');
                 setError(null);
               }}
-              className={`rounded-md py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+              className={`rounded-md py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan ${
                 mode === 'login'
-                  ? 'bg-[#1E293B] text-[#F8FAFC]'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                  ? 'bg-kb-elevated text-kb-text'
+                  : 'text-kb-muted hover:text-kb-text'
               }`}
             >
               Sign In
@@ -105,10 +106,10 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
                 setMode('signup');
                 setError(null);
               }}
-              className={`rounded-md py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
+              className={`rounded-md py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan ${
                 mode === 'signup'
-                  ? 'bg-[#1E293B] text-[#F8FAFC]'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
+                  ? 'bg-kb-elevated text-kb-text'
+                  : 'text-kb-muted hover:text-kb-text'
               }`}
             >
               Create Account
@@ -122,7 +123,7 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             {mode === 'signup' && (
               <div className="space-y-1.5">
-                <label htmlFor="auth-name" className="block text-xs font-medium text-[#94A3B8]">
+                <label htmlFor="auth-name" className="block text-xs font-medium text-kb-muted">
                   Display Name
                 </label>
                 <Input
@@ -138,7 +139,7 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
             )}
 
             <div className="space-y-1.5">
-              <label htmlFor="auth-email" className="block text-xs font-medium text-[#94A3B8]">
+              <label htmlFor="auth-email" className="block text-xs font-medium text-kb-muted">
                 Email Address
               </label>
               <Input
@@ -153,7 +154,7 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="auth-password" className="block text-xs font-medium text-[#94A3B8]">
+              <label htmlFor="auth-password" className="block text-xs font-medium text-kb-muted">
                 Password
               </label>
               <div className="relative">
@@ -171,7 +172,7 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#94A3B8] hover:text-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-kb-muted hover:text-kb-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -185,9 +186,9 @@ export function AuthForm({ initialMode = 'login' }: { initialMode?: 'login' | 's
             {error && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-200"
+                className="flex items-start gap-2 rounded-lg border border-kb-live/40 bg-kb-live/10 p-3 text-xs text-kb-live"
               >
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-kb-live" aria-hidden="true" />
                 <span>{error}</span>
               </div>
             )}

@@ -6,6 +6,21 @@ import { ensureDemoMatchExists } from '../src/services/simulator/matchBootstrap.
 async function main(): Promise<void> {
   console.log('Seeding Krikbuzz Live database...');
 
+  if (env.NODE_ENV === 'production') {
+    const rawAdminPass = process.env.ADMIN_PASSWORD ?? '';
+    const rawFanPass = process.env.DEMO_FAN_PASSWORD ?? '';
+    if (
+      rawAdminPass.length < 12 ||
+      rawFanPass.length < 12 ||
+      rawAdminPass === 'AdminPassword123!' ||
+      rawFanPass === 'FanPassword123!'
+    ) {
+      throw new Error(
+        'Refusing to seed with default or weak credentials in production. Set explicit strong ADMIN_PASSWORD and DEMO_FAN_PASSWORD environment variables.',
+      );
+    }
+  }
+
   const adminPasswordHash = await bcrypt.hash(env.ADMIN_PASSWORD, 10);
   await prisma.user.upsert({
     where: { email: env.ADMIN_EMAIL.toLowerCase() },

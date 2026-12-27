@@ -7,6 +7,7 @@ import {
   ChatMessageItem,
   CommentaryEvent,
   LeaderboardEntry,
+  MatchSummary,
   WsConnectionStatus,
 } from '@/types';
 
@@ -18,6 +19,7 @@ interface UseMatchSocketOptions {
   onCommentary: (commentary: CommentaryEvent) => void;
   onLeaderboard: (leaderboard: LeaderboardEntry[], settledOver: number) => void;
   onChat: (message: ChatMessageItem) => void;
+  onMatchState?: (payload: { snapshot?: MatchSummary | null; resultText?: string | null }) => void;
   onResyncSnapshot: () => void;
 }
 
@@ -31,6 +33,7 @@ export function useMatchSocket({
   onCommentary,
   onLeaderboard,
   onChat,
+  onMatchState,
   onResyncSnapshot,
 }: UseMatchSocketOptions) {
   const [connectionStatus, setConnectionStatus] = useState<WsConnectionStatus>('synchronizing');
@@ -49,6 +52,7 @@ export function useMatchSocket({
     onCommentary,
     onLeaderboard,
     onChat,
+    onMatchState,
     onResyncSnapshot,
   });
   callbacksRef.current = {
@@ -56,6 +60,7 @@ export function useMatchSocket({
     onCommentary,
     onLeaderboard,
     onChat,
+    onMatchState,
     onResyncSnapshot,
   };
 
@@ -137,6 +142,19 @@ export function useMatchSocket({
 
         if (msg.type === 'chat' && msg.message) {
           callbacksRef.current.onChat(msg.message as ChatMessageItem);
+          return;
+        }
+
+        if (msg.type === 'match_state') {
+          setLastUpdatedAt(new Date().toISOString());
+          if (msg.snapshot && callbacksRef.current.onMatchState) {
+            callbacksRef.current.onMatchState({
+              snapshot: msg.snapshot as MatchSummary,
+              resultText: msg.resultText ?? null,
+            });
+          } else {
+            callbacksRef.current.onResyncSnapshot();
+          }
         }
       } catch {
         // Ignore non-JSON frames

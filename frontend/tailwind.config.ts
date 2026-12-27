@@ -6,22 +6,29 @@ const config: Config = {
     './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
     './src/components/**/*.{js,ts,jsx,tsx,mdx}',
     './src/app/**/*.{js,ts,jsx,tsx,mdx}',
+    './src/providers/**/*.{js,ts,jsx,tsx,mdx}',
   ],
   theme: {
     extend: {
       colors: {
-        background: '#0B1120',
-        surface: '#111827',
-        card: '#1E293B',
-        accent: {
-          DEFAULT: '#22C55E',
-          secondary: '#38BDF8',
+        kb: {
+          bg: 'var(--kb-bg)',
+          surface: 'var(--kb-bg-secondary)',
+          card: 'var(--kb-card)',
+          elevated: 'var(--kb-elevated)',
+          border: 'var(--kb-border)',
+          text: 'var(--kb-text)',
+          muted: 'var(--kb-text-secondary)',
+          green: 'var(--kb-green)',
+          'green-ink': 'var(--kb-green-ink)',
+          cyan: 'var(--kb-cyan)',
+          live: 'var(--kb-live)',
+          warning: 'var(--kb-warning)',
         },
-        live: '#EF4444',
-        warning: '#F59E0B',
       },
       fontFamily: {
-        sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['var(--font-inter)', 'Inter', 'system-ui', 'sans-serif'],
+        score: ['var(--font-barlow)', '"Barlow Condensed"', 'var(--font-inter)', 'system-ui', 'sans-serif'],
       },
     },
   },

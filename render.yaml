@@ -11,6 +11,8 @@ services:
         value: production
       - key: DATABASE_URL
         sync: false
+      - key: DIRECT_URL
+        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: GEMINI_API_KEY
@@ -19,6 +21,12 @@ services:
         value: gemini-2.5-flash
       - key: SIMULATOR_INTERVAL_MS
         value: "2500"
+      - key: CRICKET_API_PROVIDER
+        value: "none"
+      - key: CRICKET_POLL_INTERVAL_MS
+        value: "45000"
+      - key: CRICKET_DAILY_HIT_LIMIT
+        value: "90"
       - key: FRONTEND_URL
         sync: false
       - key: ADMIN_EMAIL

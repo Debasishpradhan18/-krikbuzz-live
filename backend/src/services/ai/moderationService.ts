@@ -1,6 +1,7 @@
 import { Type } from '@google/genai';
 import { z } from 'zod';
 import { AppError } from '../../middleware/errorHandler.js';
+import { aiQuotaManager } from './aiCacheAndQuota.js';
 import { generateGeminiJson, isAiConfigured } from './geminiClient.js';
 
 export interface ModerationResult {
@@ -32,6 +33,8 @@ export async function moderateChatMessage(text: string): Promise<ModerationResul
       'Chat moderation service is temporarily unavailable because AI moderation is not configured.',
     );
   }
+
+  aiQuotaManager.tryConsume('critical', 'moderation');
 
   try {
     const raw = await generateGeminiJson<ModerationResult>({

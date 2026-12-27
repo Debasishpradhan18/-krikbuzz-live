@@ -25,9 +25,25 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   ADMIN_EMAIL: z.string().email().default('admin@krikbuzz.live'),
-  ADMIN_PASSWORD: z.string().min(6).default('AdminPassword123'),
+  ADMIN_PASSWORD: z
+    .string()
+    .min(6)
+    .default(process.env.NODE_ENV === 'test' ? 'TestAdminPass_Only!' : ''),
   DEMO_FAN_EMAIL: z.string().email().default('fan@krikbuzz.live'),
-  DEMO_FAN_PASSWORD: z.string().min(6).default('FanPassword123'),
+  DEMO_FAN_PASSWORD: z
+    .string()
+    .min(6)
+    .default(process.env.NODE_ENV === 'test' ? 'TestFanPass_Only!' : ''),
+  CRICKET_API_PROVIDER: z
+    .enum(['none', 'auto', 'cricketdata', 'apish', 'sportmonks'])
+    .default('auto'),
+  CRICKET_API_KEY: z.string().optional().default(''),
+  APISH_API_KEY: z.string().optional().default(''),
+  APISH_POLL_INTERVAL_MS: z.coerce.number().int().min(15000).max(300000).default(60000),
+  APISH_MONTHLY_CREDIT_LIMIT: z.coerce.number().int().min(10).max(1000000).default(900),
+  SPORTMONKS_API_TOKEN: z.string().optional().default(''),
+  CRICKET_POLL_INTERVAL_MS: z.coerce.number().int().min(15000).max(300000).default(45000),
+  CRICKET_DAILY_HIT_LIMIT: z.coerce.number().int().min(10).max(1000000).default(90),
 });
 
 const parsed = envSchema.safeParse(process.env);

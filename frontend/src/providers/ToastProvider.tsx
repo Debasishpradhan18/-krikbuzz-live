@@ -47,29 +47,29 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           <div
             key={toast.id}
             role="status"
-            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-kb-surface px-4 py-3 text-sm text-kb-text shadow-lg ${
               toast.kind === 'success'
-                ? 'border-emerald-500/40 bg-[#111827] text-[#F8FAFC]'
+                ? 'border-kb-green/45'
                 : toast.kind === 'error'
-                  ? 'border-red-500/40 bg-[#111827] text-[#F8FAFC]'
-                  : 'border-sky-500/40 bg-[#111827] text-[#F8FAFC]'
+                  ? 'border-kb-live/45'
+                  : 'border-kb-cyan/45'
             }`}
           >
             {toast.kind === 'success' && (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#22C55E]" aria-hidden="true" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-kb-green" aria-hidden="true" />
             )}
             {toast.kind === 'error' && (
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#EF4444]" aria-hidden="true" />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-kb-live" aria-hidden="true" />
             )}
             {toast.kind === 'info' && (
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-kb-cyan" aria-hidden="true" />
             )}
             <span className="flex-1 leading-snug">{toast.message}</span>
             <button
               type="button"
               onClick={() => dismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="rounded p-0.5 text-[#94A3B8] hover:text-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8]"
+              className="rounded p-0.5 text-kb-muted hover:text-kb-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>

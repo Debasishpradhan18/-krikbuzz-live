@@ -1,3 +1,12 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(path.join(__dirname, '..', 'backend', 'package.json'));
+const dotenv = require('dotenv');
+dotenv.config({ path: path.join(__dirname, '..', 'backend', '.env') });
+
 const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '');
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@krikbuzz.live';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'AdminPassword123';
@@ -72,12 +81,14 @@ async function main() {
     console.warn('Skipping admin simulate positive check (seeded admin credentials did not log in)');
   }
 
-  // Predictions & leaderboard
-  const targetOver = Math.min(19, demo.nextPredictionOver + 1);
+  // Re-fetch latest match state in case adminSim/auto-simulator completed an innings
+  const latestMatches = await req('/api/matches');
+  const freshDemo = latestMatches.body.matches.find((m) => m.id === 'demo') || demo;
+  const targetOver = Math.min(19, Math.max(freshDemo.nextPredictionOver, 0));
   const pred = await req('/api/matches/demo/predictions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${fanToken}` },
-    body: JSON.stringify({ innings: demo.currentInnings, over: targetOver, bucket: '6-10' }),
+    body: JSON.stringify({ innings: freshDemo.currentInnings, over: targetOver, bucket: '6-10' }),
   });
   assert(pred.status === 201, `POST /api/matches/demo/predictions (got ${pred.status})`);
 

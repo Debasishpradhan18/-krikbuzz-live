@@ -20,8 +20,10 @@ export function isAiConfigured(): boolean {
 
 function isRetryableError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (msg.includes('resource_exhausted') || msg.includes('quota')) {
+    return false;
+  }
   return (
-    msg.includes('429') ||
     msg.includes('503') ||
     msg.includes('500') ||
     msg.includes('timeout') ||

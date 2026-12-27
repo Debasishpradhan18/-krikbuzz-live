@@ -1,80 +1,166 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'next/navigation';
-import { RefreshCw } from 'lucide-react';
-import { Navbar } from '@/components/Navbar';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bot,
+  FileSpreadsheet,
+  Info,
+  ListOrdered,
+  MessageSquareText,
+  Radio,
+  Target,
+  Users,
+} from 'lucide-react';
+import { MatchAnalyticsPanel } from '@/components/analytics/MatchAnalyticsPanel';
+import { WinProbabilityCard } from '@/components/analytics/WinProbabilityCard';
 import { AskMatchPanel } from '@/components/ai/AskMatchPanel';
+import { MatchInsightsPanel } from '@/components/ai/MatchInsightsPanel';
 import { FanChatPanel } from '@/components/chat/FanChatPanel';
 import { BallFeed } from '@/components/commentary/BallFeed';
+import { DemoScenarioToolbar } from '@/components/DemoScenarioToolbar';
 import { LeaderboardPanel } from '@/components/leaderboard/LeaderboardPanel';
+import { LiveMatchCarousel } from '@/components/LiveMatchCarousel';
+import { Navbar } from '@/components/Navbar';
 import { PredictionPanel } from '@/components/predictions/PredictionPanel';
 import { LiveScoreboard } from '@/components/scoreboard/LiveScoreboard';
+import { MatchInfoPanel } from '@/components/scoreboard/MatchInfoPanel';
+import { MatchSquadsPanel } from '@/components/scoreboard/MatchSquadsPanel';
+import { OverByOverPanel } from '@/components/scoreboard/OverByOverPanel';
 import { PlayerStatsTable } from '@/components/scoreboard/PlayerStatsTable';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { cn } from '@/lib/utils';
 import { useMatchSocket } from '@/hooks/useMatchSocket';
 import { useAuth } from '@/providers/AuthProvider';
 import { useToast } from '@/providers/ToastProvider';
-import { ApiClientError, api } from '@/services/api';
+import { api } from '@/services/api';
 import {
   BallEvent,
   ChatMessageItem,
   CommentaryEvent,
   LeaderboardEntry,
+  MatchInsights,
   MatchSummary,
   PredictionRecord,
 } from '@/types';
 
-export default function MatchCentrePage() {
-  const params = useParams<{ id: string }>();
-  const matchId = params?.id || 'demo';
+type MatchTabId =
+  | 'live'
+  | 'scorecard'
+  | 'commentary'
+  | 'overs'
+  | 'analytics'
+  | 'insights'
+  | 'predictions'
+  | 'squads'
+  | 'info';
 
+const MATCH_TABS: Array<{
+  id: MatchTabId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'live', label: 'Live', icon: Radio },
+  { id: 'scorecard', label: 'Scorecard', icon: FileSpreadsheet },
+  { id: 'commentary', label: 'Commentary', icon: MessageSquareText },
+  { id: 'overs', label: 'Overs', icon: ListOrdered },
+  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { id: 'insights', label: 'AI Insights', icon: Bot },
+  { id: 'predictions', label: 'Predictions', icon: Target },
+  { id: 'squads', label: 'Squads', icon: Users },
+  { id: 'info', label: 'Match Info', icon: Info },
+];
+
+export default function MatchCentrePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-kb-bg">
+          <Navbar />
+          <div className="mx-auto max-w-[1440px] p-5">
+            <div className="h-56 animate-pulse rounded-xl border border-kb-border bg-kb-card" />
+          </div>
+        </div>
+      }
+    >
+      <MatchCentreContent />
+    </Suspense>
+  );
+}
+
+function MatchCentreContent() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const matchId = decodeURIComponent(params?.id || 'demo');
   const { user, token } = useAuth();
   const { pushToast } = useToast();
+
+  const rawTab = searchParams.get('tab') as MatchTabId | null;
+  const activeTab: MatchTabId = MATCH_TABS.some((t) => t.id === rawTab) ? rawTab! : 'live';
+
+  const setActiveTab = (next: MatchTabId) => {
+    const q = new URLSearchParams(searchParams.toString());
+    q.set('tab', next);
+    router.replace(`/matches/${encodeURIComponent(matchId)}?${q.toString()}`, { scroll: false });
+  };
 
   const [match, setMatch] = useState<MatchSummary | null>(null);
   const [balls, setBalls] = useState<BallEvent[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
   const [myPredictions, setMyPredictions] = useState<PredictionRecord[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
+  const [insights, setInsights] = useState<MatchInsights | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [simulating, setSimulating] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadSnapshot = useCallback(
-    async (showLoader = false) => {
-      if (showLoader) setLoading(true);
-      setError(null);
-      try {
-        const [matchRes, lbRes, chatRes] = await Promise.all([
-          api.getMatch(matchId),
-          api.getLeaderboard(matchId),
-          api.getChatHistory(matchId, 50),
-        ]);
+  const fetchSnapshot = useCallback(async () => {
+    try {
+      const [matchRes, lbRes, chatRes] = await Promise.all([
+        api.getMatch(matchId),
+        api.getLeaderboard(matchId),
+        api.getChatHistory(matchId, 50),
+      ]);
+      setMatch(matchRes.match);
+      setBalls((prev) => {
+        const merged = new Map<number, BallEvent>();
+        for (const b of prev) merged.set(b.seq, b);
+        for (const b of matchRes.match.recentBalls ?? []) merged.set(b.seq, b);
+        return Array.from(merged.values())
+          .sort((a, b) => b.seq - a.seq)
+          .slice(0, 120);
+      });
+      setLeaderboard(lbRes.leaderboard);
+      setChatMessages(chatRes.messages);
+      setLoadError(null);
+      window.dispatchEvent(
+        new CustomEvent('krikbuzz:match-pulse', { detail: { match: matchRes.match } }),
+      );
+    } catch {
+      setLoadError('Unable to load match data. Check connection and try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [matchId]);
 
-        setMatch(matchRes.match);
-        setBalls((prev) => {
-          const map = new Map<number, BallEvent>();
-          for (const b of prev) map.set(b.seq, b);
-          for (const b of matchRes.match.recentBalls) map.set(b.seq, b);
-          return Array.from(map.values())
-            .sort((a, b) => a.seq - b.seq)
-            .slice(-80);
-        });
-        setLeaderboard(lbRes.leaderboard);
-        setChatMessages(chatRes.messages);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load match data');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [matchId],
-  );
+  const fetchInsights = useCallback(async () => {
+    setInsightsLoading(true);
+    try {
+      const res = await api.getMatchInsights(matchId);
+      setInsights(res.insights);
+    } catch {
+      // keep previous insights
+    } finally {
+      setInsightsLoading(false);
+    }
+  }, [matchId]);
 
-  const loadMyPredictions = useCallback(async () => {
+  const fetchMyPredictions = useCallback(async () => {
     if (!token) {
       setMyPredictions([]);
       return;
@@ -83,69 +169,84 @@ export default function MatchCentrePage() {
       const res = await api.getMyPredictions(matchId, token);
       setMyPredictions(res.predictions);
     } catch {
-      // Non-fatal
+      // ignore if unauthorized
     }
   }, [matchId, token]);
 
   useEffect(() => {
-    void loadSnapshot(true);
-  }, [loadSnapshot]);
+    setLoading(true);
+    void fetchSnapshot();
+    void fetchInsights();
+  }, [fetchSnapshot, fetchInsights]);
 
   useEffect(() => {
-    void loadMyPredictions();
-  }, [loadMyPredictions]);
+    void fetchMyPredictions();
+  }, [fetchMyPredictions]);
 
   const handleBall = useCallback(
     (ball: BallEvent) => {
       setBalls((prev) => {
-        if (prev.some((b) => b.seq === ball.seq)) return prev;
-        return [...prev, ball].sort((a, b) => a.seq - b.seq).slice(-80);
+        const withoutDup = prev.filter((item) => item.seq !== ball.seq);
+        return [ball, ...withoutDup].slice(0, 120);
       });
 
       setMatch((prev) => {
         if (!prev) return prev;
-        const overCompleted = ball.isLegal && ball.ball === 6;
-        const nextPredictionOver = overCompleted
-          ? Math.min(19, ball.over + 1)
-          : Math.min(19, ball.over + 1);
-        const isPredictionOpen = ball.over < 19 || overCompleted;
-
-        return {
+        const completedOverTransition =
+          ball.isLegal && (ball.over * 6 + ball.ball) % 6 === 0;
+        const nextUpdated: MatchSummary = {
           ...prev,
-          currentCycleNumber:
-            typeof ball.cycleId === 'string' && prev.currentCycleId !== ball.cycleId
-              ? (prev.currentCycleNumber ?? 1) + 1
-              : prev.currentCycleNumber,
-          currentCycleId:
-            typeof ball.cycleId === 'string' ? ball.cycleId : prev.currentCycleId,
           currentInnings: ball.innings,
-          currentSequence: ball.seq,
+          currentSequence: Math.max(prev.currentSequence, ball.seq),
           currentOver: ball.over,
-          nextPredictionOver,
-          isPredictionOpen,
           battingTeam: ball.battingTeam ?? prev.battingTeam,
           bowlingTeam: ball.bowlingTeam ?? prev.bowlingTeam,
-          score: ball.score,
+          lastSyncedAt: ball.createdAt ?? new Date().toISOString(),
+          score: {
+            ...prev.score,
+            ...ball.score,
+          },
+          isPredictionOpen:
+            prev.source === 'LIVE_API' ? false : prev.isPredictionOpen && !ball.isLegal,
+          nextPredictionOver: completedOverTransition
+            ? ball.over + 1
+            : prev.nextPredictionOver,
         };
+        window.dispatchEvent(
+          new CustomEvent('krikbuzz:match-pulse', { detail: { match: nextUpdated } }),
+        );
+        return nextUpdated;
       });
 
-      // Refresh detailed batter/bowler cards & settled predictions cleanly on key events
-      if (ball.isWicket || (ball.isLegal && ball.ball === 6) || ball.seq % 3 === 0) {
-        void loadSnapshot(false);
-        void loadMyPredictions();
+      if (ball.isWicket) {
+        window.dispatchEvent(
+          new CustomEvent('krikbuzz:notification', {
+            detail: {
+              id: `wkt_${ball.seq}`,
+              title: `WICKET! ${ball.batter}`,
+              detail: `${ball.bowler} dismisses ${ball.batter} (${ball.over}.${ball.ball})`,
+              matchId: ball.matchId,
+            },
+          }),
+        );
+      }
+
+      if (ball.isLegal && ball.ball === 1) {
+        void fetchSnapshot();
+        void fetchMyPredictions();
+      } else if (ball.isWicket || (ball.isLegal && ball.ball === 6)) {
+        void fetchSnapshot();
+        void fetchInsights();
       }
     },
-    [loadMyPredictions, loadSnapshot],
+    [fetchSnapshot, fetchInsights, fetchMyPredictions],
   );
 
-  const handleCommentary = useCallback((comm: CommentaryEvent) => {
+  const handleCommentary = useCallback((evt: CommentaryEvent) => {
     setBalls((prev) =>
       prev.map((b) =>
-        b.seq === comm.seq
-          ? {
-              ...b,
-              commentary: { text: comm.text, source: comm.source },
-            }
+        b.seq === evt.seq || b.id === evt.ballId
+          ? { ...b, commentary: { text: evt.text, source: evt.source } }
           : b,
       ),
     );
@@ -154,173 +255,298 @@ export default function MatchCentrePage() {
   const handleLeaderboard = useCallback(
     (entries: LeaderboardEntry[], settledOver: number) => {
       setLeaderboard(entries);
-      void loadMyPredictions();
-      pushToast(`Over ${settledOver} predictions settled! Leaderboard updated.`, 'info');
+      void fetchMyPredictions();
+      pushToast(`Over ${settledOver} settled — leaderboard updated.`, 'info');
     },
-    [loadMyPredictions, pushToast],
+    [fetchMyPredictions, pushToast],
   );
 
   const handleChat = useCallback((msg: ChatMessageItem) => {
     setChatMessages((prev) => {
       if (prev.some((m) => m.id === msg.id)) return prev;
-      return [...prev, msg].slice(-100);
+      return [...prev.slice(-49), msg];
     });
   }, []);
+
+  const handleMatchState = useCallback(
+    (payload: { snapshot?: MatchSummary | null; resultText?: string | null }) => {
+      if (payload.snapshot) {
+        setMatch(payload.snapshot);
+        setBalls(payload.snapshot.recentBalls ?? []);
+        window.dispatchEvent(
+          new CustomEvent('krikbuzz:match-pulse', { detail: { match: payload.snapshot } }),
+        );
+      } else {
+        void fetchSnapshot();
+      }
+      void fetchInsights();
+    },
+    [fetchSnapshot, fetchInsights],
+  );
 
   const { connectionStatus, lastUpdatedAt, manualReconnect } = useMatchSocket({
     matchId,
     initialSeq: match?.currentSequence ?? 0,
-    enabled: !loading && !error && Boolean(match),
+    enabled: Boolean(match),
     onBall: handleBall,
     onCommentary: handleCommentary,
     onLeaderboard: handleLeaderboard,
     onChat: handleChat,
-    onResyncSnapshot: () => {
-      void loadSnapshot(false);
-      void loadMyPredictions();
-    },
+    onMatchState: handleMatchState,
+    onResyncSnapshot: fetchSnapshot,
   });
 
-  const handleAdminSimulate = async () => {
-    if (!token || user?.role !== 'admin') return;
-    setSimulating(true);
-    try {
-      await api.simulateBall(matchId, token);
-      pushToast('Triggered manual delivery simulation.', 'success');
-    } catch (err) {
-      pushToast(
-        err instanceof ApiClientError ? err.message : 'Simulation failed',
-        'error',
-      );
-    } finally {
-      setSimulating(false);
-    }
-  };
+  useEffect(() => {
+    if (!match || match.source !== 'LIVE_API' || match.status !== 'LIVE') return;
+    const pollId = setInterval(() => {
+      void fetchSnapshot();
+    }, 15_000);
+    return () => clearInterval(pollId);
+  }, [match?.source, match?.status, fetchSnapshot]);
+
+  const isDemo = match?.source === 'DEMO' || match?.isSimulated;
 
   return (
-    <div className="min-h-screen bg-[#0B1120]">
-      <Navbar />
+    <div className="min-h-screen bg-kb-bg">
+      <Navbar wsStatus={connectionStatus} />
+      <LiveMatchCarousel selectedMatchId={matchId} />
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
-        {loading ? (
-          <div className="space-y-6" aria-label="Loading match centre">
-            <Card className="h-48 animate-pulse bg-[#111827]" />
-            <div className="grid gap-6 lg:grid-cols-12">
-              <Card className="h-96 animate-pulse lg:col-span-7" />
-              <Card className="h-96 animate-pulse lg:col-span-5" />
-            </div>
+      <main className="mx-auto max-w-[1440px] space-y-4 px-3 py-4 sm:px-5 sm:py-5">
+        {/* Top Breadcrumb + Utility Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-kb-muted">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 rounded-lg border border-kb-border bg-kb-surface px-2.5 py-1.5 font-medium text-kb-text hover:bg-kb-elevated"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              All Matches
+            </Link>
+            {match && (
+              <span className="truncate font-semibold text-kb-text">
+                {match.teamA} vs {match.teamB}
+              </span>
+            )}
           </div>
-        ) : error || !match ? (
-          <Card className="border-red-500/30 bg-[#111827] p-8 text-center">
-            <p className="text-sm font-medium text-[#EF4444]">
-              {error ?? 'Match not found'}
-            </p>
+
+          {user?.role === 'admin' && isDemo && (
             <Button
               type="button"
-              variant="secondary"
               size="sm"
-              className="mt-4"
-              onClick={() => void loadSnapshot(true)}
+              variant="outline"
+              onClick={async () => {
+                if (!token) return;
+                try {
+                  await api.simulateBall(matchId, token);
+                } catch (err) {
+                  pushToast(err instanceof Error ? err.message : 'Simulation failed', 'error');
+                }
+              }}
+              className="h-8 gap-1.5 text-xs"
             >
-              <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              Retry
+              <Activity className="h-3.5 w-3.5 text-kb-green" />
+              Step Delivery
             </Button>
-          </Card>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="space-y-4 animate-pulse">
+            <div className="h-56 rounded-xl border border-kb-border bg-kb-card" />
+            <div className="grid gap-4 xl:grid-cols-12">
+              <div className="h-96 rounded-xl border border-kb-border bg-kb-card xl:col-span-9" />
+              <div className="h-96 rounded-xl border border-kb-border bg-kb-card xl:col-span-3" />
+            </div>
+          </div>
+        ) : loadError || !match ? (
+          <div className="rounded-xl border border-kb-live/40 bg-kb-card p-8 text-center">
+            <p className="text-sm font-medium text-kb-live">
+              {loadError ?? 'Match not found'}
+            </p>
+            <div className="mt-4 flex justify-center gap-3">
+              <Button onClick={() => void fetchSnapshot()} size="sm">
+                Retry
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link href="/">Return Home</Link>
+              </Button>
+            </div>
+          </div>
         ) : (
           <>
-            <LiveScoreboard
-              match={match}
-              recentBalls={balls}
-              connectionStatus={connectionStatus}
-              lastUpdatedAt={lastUpdatedAt}
-              onManualReconnect={manualReconnect}
-              isAdmin={user?.role === 'admin'}
-              onAdminSimulate={handleAdminSimulate}
-              simulating={simulating}
-            />
+            {/* Isolated Demo Mode Controls Bar */}
+            {isDemo && (
+              <DemoScenarioToolbar
+                onScenarioTriggered={() => {
+                  void fetchSnapshot();
+                  void fetchInsights();
+                }}
+              />
+            )}
 
-            {/* Mobile Tabbed View */}
-            <div className="lg:hidden">
-              <Tabs defaultValue="commentary">
-                <TabsList className="grid grid-cols-5">
-                  <TabsTrigger value="commentary">Feed</TabsTrigger>
-                  <TabsTrigger value="predict">Predict</TabsTrigger>
-                  <TabsTrigger value="ranks">Ranks</TabsTrigger>
-                  <TabsTrigger value="chat">Chat</TabsTrigger>
-                  <TabsTrigger value="ask">Ask AI</TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="commentary" className="space-y-4">
-                  <BallFeed balls={balls} />
-                  <PlayerStatsTable
-                    battingTeam={match.battingTeam}
-                    bowlingTeam={match.bowlingTeam}
-                    battingCard={match.battingCard}
-                    bowlingCard={match.bowlingCard}
-                  />
-                </TabsContent>
-
-                <TabsContent value="predict">
-                  <PredictionPanel
-                    matchId={match.id}
-                    currentInnings={match.currentInnings}
-                    targetOver={match.nextPredictionOver}
-                    isPredictionOpen={match.isPredictionOpen}
-                    myPredictions={myPredictions}
-                    onSubmitted={(pred) => setMyPredictions((prev) => [pred, ...prev])}
-                  />
-                </TabsContent>
-
-                <TabsContent value="ranks">
-                  <LeaderboardPanel entries={leaderboard} />
-                </TabsContent>
-
-                <TabsContent value="chat">
-                  <FanChatPanel
-                    matchId={match.id}
-                    messages={chatMessages}
-                    onMessageSent={handleChat}
-                  />
-                </TabsContent>
-
-                <TabsContent value="ask">
-                  <AskMatchPanel matchId={match.id} />
-                </TabsContent>
-              </Tabs>
-            </div>
-
-            {/* Desktop Grid View */}
-            <div className="hidden lg:grid lg:grid-cols-12 lg:gap-6">
-              <div className="space-y-6 lg:col-span-7">
-                <BallFeed balls={balls} />
-                <PlayerStatsTable
-                  battingTeam={match.battingTeam}
-                  bowlingTeam={match.bowlingTeam}
-                  battingCard={match.battingCard}
-                  bowlingCard={match.bowlingCard}
+            {/* Desktop 75% / 25% Match Centre Grid (xl:grid-cols-12 -> 9 + 3) */}
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+              {/* Main 75% Content Column */}
+              <div className="space-y-4 xl:col-span-9 min-w-0">
+                <LiveScoreboard
+                  match={match}
+                  recentBalls={balls}
+                  wsStatus={connectionStatus}
+                  lastUpdatedAt={lastUpdatedAt}
+                  onReconnect={manualReconnect}
                 />
+
+                {/* 9 Functional Match Navigation Tabs */}
+                <div
+                  id="match-tabs"
+                  role="tablist"
+                  aria-label="Match Centre views"
+                  className="flex items-center gap-1 overflow-x-auto rounded-xl border border-kb-border bg-kb-surface p-1.5 kb-scroll-thin"
+                >
+                  {MATCH_TABS.map((tab) => {
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveTab(tab.id)}
+                        className={cn(
+                          'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kb-cyan',
+                          active
+                            ? 'bg-kb-green text-kb-green-ink font-semibold shadow-sm'
+                            : 'text-kb-muted hover:bg-kb-elevated hover:text-kb-text',
+                        )}
+                      >
+                        <tab.icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Tab Views */}
+                {activeTab === 'live' && (
+                  <div className="space-y-4">
+                    <div className="xl:hidden">
+                      <WinProbabilityCard match={match} />
+                    </div>
+                    <BallFeed
+                      balls={balls}
+                      isLiveApi={match.source === 'LIVE_API'}
+                      matchStatus={match.status}
+                    />
+                    <MatchInsightsPanel
+                      insights={insights}
+                      loading={insightsLoading}
+                      onRefresh={() => void fetchInsights()}
+                      lastSyncedAt={match.lastSyncedAt}
+                    />
+                    <PlayerStatsTable match={match} compact />
+                  </div>
+                )}
+
+                {activeTab === 'scorecard' && <PlayerStatsTable match={match} />}
+
+                {activeTab === 'commentary' && (
+                  <BallFeed
+                    balls={balls}
+                    isLiveApi={match.source === 'LIVE_API'}
+                    matchStatus={match.status}
+                  />
+                )}
+
+                {activeTab === 'overs' && <OverByOverPanel match={match} balls={balls} />}
+
+                {activeTab === 'analytics' && <MatchAnalyticsPanel match={match} />}
+
+                {activeTab === 'insights' && (
+                  <div className="space-y-4">
+                    <MatchInsightsPanel
+                      insights={insights}
+                      loading={insightsLoading}
+                      onRefresh={() => void fetchInsights()}
+                      lastSyncedAt={match.lastSyncedAt}
+                    />
+                    <AskMatchPanel matchId={matchId} lastSyncedAt={match.lastSyncedAt} />
+                  </div>
+                )}
+
+                {activeTab === 'predictions' && (
+                  <div className="space-y-4">
+                    <PredictionPanel
+                      matchId={matchId}
+                      matchSource={match.source}
+                      matchStatus={match.status}
+                      currentInnings={match.currentInnings}
+                      targetOver={match.nextPredictionOver}
+                      isPredictionOpen={match.isPredictionOpen}
+                      predictionLockReason={match.predictionLockReason}
+                      nextOverCountdownSeconds={match.nextOverCountdownSeconds}
+                      myPredictions={myPredictions}
+                      onSubmitted={(p) => setMyPredictions((prev) => [p, ...prev])}
+                    />
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      <LeaderboardPanel entries={leaderboard} />
+                      <FanChatPanel
+                        matchId={matchId}
+                        messages={chatMessages}
+                        onMessageSent={(msg) =>
+                          setChatMessages((prev) =>
+                            prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-49), msg],
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {activeTab === 'squads' && <MatchSquadsPanel match={match} />}
+
+                {activeTab === 'info' && <MatchInfoPanel match={match} />}
               </div>
 
-              <div className="space-y-6 lg:col-span-5">
-                <PredictionPanel
-                  matchId={match.id}
-                  currentInnings={match.currentInnings}
-                  targetOver={match.nextPredictionOver}
-                  isPredictionOpen={match.isPredictionOpen}
-                  myPredictions={myPredictions}
-                  onSubmitted={(pred) => setMyPredictions((prev) => [pred, ...prev])}
-                />
-                <LeaderboardPanel entries={leaderboard} />
-                <FanChatPanel
-                  matchId={match.id}
-                  messages={chatMessages}
-                  onMessageSent={handleChat}
-                />
-              </div>
+              {/* Right 25% AI & Engagement Sidebar (xl:col-span-3) */}
+              <aside
+                aria-label="Match Intelligence & Engagement Sidebar"
+                className="space-y-4 xl:col-span-3"
+              >
+                <div className="hidden xl:block">
+                  <WinProbabilityCard match={match} />
+                </div>
 
-              <div className="lg:col-span-12">
-                <AskMatchPanel matchId={match.id} />
-              </div>
+                {activeTab !== 'insights' && (
+                  <AskMatchPanel matchId={matchId} lastSyncedAt={match.lastSyncedAt} compact />
+                )}
+
+                {activeTab !== 'predictions' && (
+                  <>
+                    <PredictionPanel
+                      matchId={matchId}
+                      matchSource={match.source}
+                      matchStatus={match.status}
+                      currentInnings={match.currentInnings}
+                      targetOver={match.nextPredictionOver}
+                      isPredictionOpen={match.isPredictionOpen}
+                      predictionLockReason={match.predictionLockReason}
+                      nextOverCountdownSeconds={match.nextOverCountdownSeconds}
+                      myPredictions={myPredictions}
+                      onSubmitted={(p) => setMyPredictions((prev) => [p, ...prev])}
+                    />
+                    <LeaderboardPanel entries={leaderboard} />
+                    <FanChatPanel
+                      matchId={matchId}
+                      messages={chatMessages}
+                      onMessageSent={(msg) =>
+                        setChatMessages((prev) =>
+                          prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-49), msg],
+                        )
+                      }
+                    />
+                  </>
+                )}
+              </aside>
             </div>
           </>
         )}
