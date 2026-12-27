@@ -35,9 +35,9 @@ Krikbuzz Live follows a **modular monolithic backend** coupled with a **Next.js 
 Managed via Prisma (`backend/prisma/schema.prisma`):
 
 - `User` (`id`, `name`, `email` unique, `passwordHash`, `role`: `fan | admin`)
-- `Match` (`id` `"demo"`, `teamA`, `teamB`, `status`, `currentCycleId`, `currentInnings`, `currentSequence`)
+- `Match` (`id` `"demo"` or canonical live ID, `teamA`, `teamB`, `status`, `source`: `DEMO | LIVE_API`, `isSimulated`, `provider`, `externalMatchId`, `fieldSources`, `currentCycleId`, `currentInnings`, `currentSequence`)
 - `MatchCycle` (`id`, `matchId`, `cycleNumber`, `status`, `resultText`, `@@unique([matchId, cycleNumber])`)
-- `Innings` (`id`, `matchCycleId`, `inningsNumber`, `battingTeam`, `bowlingTeam`, `totalRuns`, `totalWickets`, `legalBalls`, `target`, `strikerId`, `nonStrikerId`, `currentBowlerId`, `lastBowlerId`, `nextBatterOrder`, `status`)
+- `Innings` (`id`, `matchCycleId`, `inningsNumber`, `battingTeam`, `bowlingTeam`, `totalRuns`, `totalWickets`, `legalBalls`, `target`, `strikerId`, `nonStrikerId`, `currentBowlerId`, `lastBowlerId`, `nextBatterOrder`, `aiSummary`, `status`)
 - `Player` (`id`, `name`, `team`, `role`, `battingOrder`, `@@unique([team, name])`)
 - `PlayerInningsStat` (`id`, `inningsId`, `playerId`, `runsScored`, `ballsFaced`, `fours`, `sixes`, `isOut`, `ballsBowled`, `runsConceded`, `wicketsTaken`, `@@unique([inningsId, playerId])`)
 - `Ball` (`id`, `matchId`, `matchCycleId`, `innings`, `seq`, `over`, `ball`, `batterId`, `bowlerId`, `runs`, `extras`, `extraType`, `isWicket`, `wicketType`, `isLegal`, `scoreAfterDelivery`, `@@unique([matchId, seq])`, `@@index([matchCycleId, innings, over])`)

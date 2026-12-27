@@ -60,10 +60,13 @@ cp frontend/.env.example frontend/.env.local
 | `ADMIN_PASSWORD` | Seeded admin password | `AdminPassword123` |
 | `DEMO_FAN_EMAIL` | Seeded demo fan email | `fan@krikbuzz.live` |
 | `DEMO_FAN_PASSWORD` | Seeded demo fan password | `FanPassword123` |
-| `CRICKET_API_PROVIDER` | Optional external cricket provider (`none` \| `cricketdata` \| `sportmonks`) | `none` |
-| `CRICKET_API_KEY` | CricketData.org API key (when `CRICKET_API_PROVIDER=cricketdata`) | *optional* |
-| `SPORTMONKS_API_TOKEN` | Sportmonks API token (when `CRICKET_API_PROVIDER=sportmonks`) | *optional* |
-| `CRICKET_POLL_INTERVAL_MS` | Live cricket API polling interval (min 15000 ms) | `45000` |
+| `CRICKET_API_PROVIDER` | Multi-provider mode (`none` \| `auto` \| `cricketdata` \| `apish` \| `sportmonks`) | `auto` |
+| `CRICKET_API_KEY` | CricketData.org API key | *optional* |
+| `APISH_API_KEY` | API.SH fallback cricket API key | *optional* |
+| `APISH_POLL_INTERVAL_MS` | API.SH polling cadence in ms | `60000` |
+| `APISH_MONTHLY_CREDIT_LIMIT` | API.SH monthly credit budget cap | `900` |
+| `SPORTMONKS_API_TOKEN` | Sportmonks API token | *optional* |
+| `CRICKET_POLL_INTERVAL_MS` | CricketData polling interval (min 15000 ms) | `45000` |
 | `CRICKET_DAILY_HIT_LIMIT` | Daily request budget cap for external provider | `90` |
 
 #### Frontend Environment Variables (`frontend/.env.local`)
@@ -115,10 +118,10 @@ npm run start:unified
 
 ---
 
-## Test Login Credentials (Development Seed)
+## Test Login Credentials & Account Setup
 
-- **Admin**: `admin@krikbuzz.live` / `AdminPassword123` (or `ADMIN_EMAIL` / `ADMIN_PASSWORD` configured in `backend/.env`)
-- **Fan**: `fan@krikbuzz.live` / `FanPassword123` (or `DEMO_FAN_EMAIL` / `DEMO_FAN_PASSWORD` configured in `backend/.env`)
+- **Public Signup (Recommended for Evaluation)**: `POST /api/auth/signup` or `/signup` always creates a `fan` role account cleanly with no hardcoded secret dependency.
+- **Seeded Accounts (`npm --prefix backend run prisma:seed`)**: Configured strictly via `ADMIN_EMAIL` / `ADMIN_PASSWORD` and `DEMO_FAN_EMAIL` / `DEMO_FAN_PASSWORD` in `backend/.env` (never stored in Git; in development local tests, defaults may use `admin@krikbuzz.live` / `fan@krikbuzz.live` matching your `.env`).
 
 ---
 
@@ -197,4 +200,8 @@ npm run test:ws-load
 - In-memory sliding-window rate limiter (`chatRateLimiter`) and in-process match mutex assume a single persistent backend process unless Redis Pub/Sub (G1) is added for multi-instance horizontal scaling.
 - Chat moderation intentionally fails closed (`HTTP 503`) when `GEMINI_API_KEY` is missing or Gemini is unreachable so unmoderated messages are never silently approved.
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for system design and [AI_USAGE.md](./AI_USAGE.md) for a truthful AI assistance log.
+## AI Usage Log Summary
+
+- **Design & Engineering**: Antigravity AI coding assistant (Google DeepMind) assisted with Prisma schema/Neon pooling, `REPLAYING -> LIVE` WebSocket buffer architecture, PWA/Service Worker offline support, responsive grid/dropdown fixes, and Vitest/Supertest suites (all AI-generated code reviewed, typechecked, and tested live).
+- **Runtime AI (`@google/genai`, `gemini-2.5-flash`)**: Strictly backend-only (`GEMINI_API_KEY` never shipped to the browser), powering bounded async ball commentary (idle `demo` fallback protection), structured fail-closed chat moderation, grounded Q&A with numeric cross-validation, and 3-highlight innings summaries.
+- See the full detailed log in [AI_USAGE.md](./AI_USAGE.md) and architecture trade-offs in [ARCHITECTURE.md](./ARCHITECTURE.md).
