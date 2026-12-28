@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
+  formatLifecycleStatusText,
   formatRelativeAge,
   getDataFreshnessState,
   getTeamMeta,
@@ -181,6 +182,12 @@ export function LiveScoreboard({
               {(match.matchType ?? 'T20').toUpperCase()}
             </span>
 
+            {match.matchNumberLabel && (
+              <span className="rounded bg-kb-surface px-2 py-0.5 text-[11px] font-medium text-kb-text border border-kb-border">
+                {match.matchNumberLabel}
+              </span>
+            )}
+
             {match.seriesName && (
               <span className="text-xs font-medium text-kb-muted truncate">
                 {match.seriesName}
@@ -287,14 +294,9 @@ export function LiveScoreboard({
         <div className="flex flex-col gap-2.5 rounded-xl border border-kb-border/80 bg-kb-surface px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-0.5 min-w-0">
             <p className="text-xs font-semibold text-kb-cyan sm:text-sm">
-              {match.resultText ||
-                (runsRemaining !== null && runsRemaining > 0 && match.status === 'LIVE'
-                  ? `${match.battingTeam} need ${runsRemaining} runs to win${
-                      match.remainingBalls ? ` from ${match.remainingBalls} remaining balls` : ''
-                    }`
-                  : isDemo
-                    ? `Demo Simulator Cycle #${match.currentCycleNumber ?? 1} • Innings ${match.currentInnings}`
-                    : `${match.battingTeam} at the crease`)}
+              {isDemo && !match.resultText
+                ? `Demo Simulator Cycle #${match.currentCycleNumber ?? 1} • Innings ${match.currentInnings}`
+                : formatLifecycleStatusText(match)}
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-kb-muted">
               {match.tossText && <span>{match.tossText}</span>}

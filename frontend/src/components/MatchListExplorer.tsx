@@ -11,7 +11,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { classifyMatchCategory, formatRelativeAge } from '@/lib/cricketUi';
+import {
+  classifyMatchCategory,
+  formatLifecycleStatusText,
+  formatRelativeAge,
+  isLiveOrDelayedStatus,
+  isScheduledStatus,
+  isTerminalStatus,
+} from '@/lib/cricketUi';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import { CricketStatusInfo, MatchSummary } from '@/types';
@@ -53,10 +60,13 @@ export function MatchListExplorer({
   const [filter, setFilter] = useState<ExplorerTabFilter>(defaultFilter);
   const [query, setQuery] = useState('');
 
-  const loadData = async () => {
+  const loadData = async (force = false) => {
     try {
+      if (force) {
+        api.invalidateMatchCache();
+      }
       const [mRes, cRes] = await Promise.all([
-        api.getMatches(),
+        api.getMatches(force),
         api.getCricketStatus().catch(() => null),
       ]);
       setMatches(mRes.matches);
@@ -70,8 +80,8 @@ export function MatchListExplorer({
   };
 
   useEffect(() => {
-    void loadData();
-    const id = setInterval(() => void loadData(), 15_000);
+    void loadData(false);
+    const id = setInterval(() => void loadData(true), 15_000);
     return () => clearInterval(id);
   }, []);
 
@@ -85,7 +95,7 @@ export function MatchListExplorer({
   );
 
   const featuredMatch = useMemo(() => {
-    const liveReal = realMatches.find((m) => m.status === 'LIVE');
+    const liveReal = realMatches.find((m) => isLiveOrDelayedStatus(m.status));
     if (liveReal) return liveReal;
     return realMatches[0] ?? demoMatch;
   }, [realMatches, demoMatch]);
@@ -94,17 +104,17 @@ export function MatchListExplorer({
     const q = query.trim().toLowerCase();
     return realMatches.filter((m) => {
       if (q) {
-        const hay = `${m.teamA} ${m.teamB} ${m.seriesName ?? ''} ${m.venue ?? ''} ${m.matchType ?? ''}`.toLowerCase();
+        const hay = `${m.teamA} ${m.teamB} ${m.seriesName ?? ''} ${m.venue ?? ''} ${m.matchType ?? ''} ${m.matchNumberLabel ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       const cat = classifyMatchCategory(m);
       switch (filter) {
         case 'live':
-          return m.status === 'LIVE';
+          return isLiveOrDelayedStatus(m.status);
         case 'upcoming':
-          return m.status === 'UPCOMING';
+          return isScheduledStatus(m.status);
         case 'completed':
-          return m.status === 'COMPLETED';
+          return isTerminalStatus(m.status);
         case 'international':
           return cat === 'International';
         case 'womens':
@@ -121,9 +131,9 @@ export function MatchListExplorer({
 
   // Group matches cleanly by status stage so multi-series fixtures pack dense 3-col grids without orphan single-card rows
   const groupedSections = useMemo(() => {
-    const liveList = filteredMatches.filter((m) => m.status === 'LIVE');
-    const upcomingList = filteredMatches.filter((m) => m.status === 'UPCOMING');
-    const completedList = filteredMatches.filter((m) => m.status === 'COMPLETED');
+    const liveList = filteredMatches.filter((m) => isLiveOrDelayedStatus(m.status));
+    const upcomingList = filteredMatches.filter((m) => isScheduledStatus(m.status));
+    const completedList = filteredMatches.filter((m) => isTerminalStatus(m.status));
 
     const sections: Array<{ title: string; badge: string; list: MatchSummary[] }> = [];
     if (liveList.length > 0) {
@@ -138,9 +148,9 @@ export function MatchListExplorer({
     return sections;
   }, [filteredMatches]);
 
-  const liveCount = realMatches.filter((m) => m.status === 'LIVE').length;
-  const upcomingCount = realMatches.filter((m) => m.status === 'UPCOMING').length;
-  const completedCount = realMatches.filter((m) => m.status === 'COMPLETED').length;
+  const liveCount = realMatches.filter((m) => isLiveOrDelayedStatus(m.status)).length;
+  const upcomingCount = realMatches.filter((m) => isScheduledStatus(m.status)).length;
+  const completedCount = realMatches.filter((m) => isTerminalStatus(m.status)).length;
 
   const freshnessBadge = (() => {
     if (!statusInfo) return { label: 'Connecting', tone: 'muted' as const };
@@ -179,7 +189,7 @@ export function MatchListExplorer({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void loadData()}
+              onClick={() => void loadData(true)}
               className="h-8 gap-1.5 text-xs"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -238,8 +248,10 @@ export function MatchListExplorer({
                   })}
                 </div>
 
-                {featuredMatch.resultText && (
-                  <p className="text-xs font-medium text-kb-cyan">{featuredMatch.resultText}</p>
+                {(featuredMatch.resultText || featuredMatch.scheduledStartAt || featuredMatch.staleStatusWarning) && (
+                  <p className="text-xs font-medium text-kb-cyan">
+                    {formatLifecycleStatusText(featuredMatch)}
+                  </p>
                 )}
               </div>
 
@@ -308,7 +320,7 @@ export function MatchListExplorer({
         ) : error ? (
           <Card className="border-kb-live/40 p-6 text-center">
             <p className="text-sm font-medium text-kb-live">{error}</p>
-            <Button size="sm" variant="outline" className="mt-3" onClick={() => void loadData()}>
+            <Button size="sm" variant="outline" className="mt-3" onClick={() => void loadData(true)}>
               Retry Sync
             </Button>
           </Card>

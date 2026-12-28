@@ -21,6 +21,9 @@ interface UseMatchSocketOptions {
   onChat: (message: ChatMessageItem) => void;
   onMatchState?: (payload: {
     snapshot?: MatchSummary | null;
+    matchStatus?: string | null;
+    scheduledStartAt?: string | null;
+    staleStatusWarning?: boolean | null;
     resultText?: string | null;
     inningsSummary?: { inningsNumber: number; highlights: string[] } | null;
   }) => void;
@@ -151,9 +154,13 @@ export function useMatchSocket({
 
         if (msg.type === 'match_state') {
           setLastUpdatedAt(new Date().toISOString());
-          if ((msg.snapshot || msg.inningsSummary) && callbacksRef.current.onMatchState) {
+          if ((msg.snapshot || msg.inningsSummary || msg.matchStatus || msg.resultText) && callbacksRef.current.onMatchState) {
             callbacksRef.current.onMatchState({
               snapshot: (msg.snapshot as MatchSummary) ?? null,
+              matchStatus: typeof msg.matchStatus === 'string' ? msg.matchStatus : null,
+              scheduledStartAt: typeof msg.scheduledStartAt === 'string' ? msg.scheduledStartAt : null,
+              staleStatusWarning:
+                typeof msg.staleStatusWarning === 'boolean' ? msg.staleStatusWarning : null,
               resultText: msg.resultText ?? null,
               inningsSummary: msg.inningsSummary ?? null,
             });

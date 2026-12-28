@@ -821,12 +821,25 @@ describe('Phase 1 — Provider-Independent Real Cricket Data Layer', () => {
     expect(adminRes.status).toBe(200);
     expect(adminRes.body.status).toHaveProperty('creditsRemaining');
 
-    // Credit floor protection stops auto-polling at <= 50 remaining credits
+    // Low-cost survival mode continues at 45 remaining credits (> floor 15), then stops below 15
     state.quota.set('apish', {
       provider: 'apish',
       dateUtc: today,
       hitsUsedToday: 955,
       creditsRemaining: 45,
+      creditsTotalLimit: 1000,
+    });
+    await cricketIngestionService.hydrateQuotaStateFromDb(undefined, [mockCd, mockApish]);
+    const allowRes = await cricketIngestionService.syncLiveMatches({
+      providersOverride: [mockCd, mockApish],
+    });
+    expect(allowRes.skipped).toBe(false);
+
+    state.quota.set('apish', {
+      provider: 'apish',
+      dateUtc: today,
+      hitsUsedToday: 988,
+      creditsRemaining: 12,
       creditsTotalLimit: 1000,
     });
     await cricketIngestionService.hydrateQuotaStateFromDb(undefined, [mockCd, mockApish]);
@@ -1201,5 +1214,365 @@ describe('Phase 1 — Provider-Independent Real Cricket Data Layer', () => {
     expect(histAnalytics.momentumSeries).toHaveLength(3);
     expect(histAnalytics.wicketsTimeline).toHaveLength(1);
     expect(histAnalytics.partnershipsBreakdown).toHaveLength(1);
+  });
+
+  it('classifies all 6 lifecycle states, converts UTC to IST accurately, guards status regressions, deduplicates cross-provider fixtures without colliding doubleheaders, and invalidates cache', async () => {
+    const { classifyCricketLifecycle } = await import('../src/services/cricketData/types.js');
+    const {
+      parseProviderUtcDate,
+      formatUtcToIst,
+      isScheduledStartOverdue,
+    } = await import('../src/utils/dateTime.js');
+    const { listMatches, invalidateMatchCache } = await import('../src/services/match/matchService.js');
+
+    // 1. Lifecycle classification across all 6 statuses + Super Over edge case
+    expect(
+      classifyCricketLifecycle({
+        state: 'Complete',
+        statusText: 'India won by 17 runs',
+        hasScores: true,
+      }).matchStatus,
+    ).toBe('COMPLETED');
+
+    expect(
+      classifyCricketLifecycle({
+        state: 'In Progress',
+        statusText: 'Match tied - Super over in progress between Nepal and UAE',
+        hasScores: true,
+      }).matchStatus,
+    ).toBe('LIVE');
+
+    expect(
+      classifyCricketLifecycle({
+        state: 'Abandon',
+        statusText: 'Match abandoned due to persistent rain',
+        hasScores: false,
+      }).matchStatus,
+    ).toBe('ABANDONED');
+
+    expect(
+      classifyCricketLifecycle({
+        state: 'Postponed',
+        statusText: 'Match postponed to tomorrow',
+        hasScores: false,
+      }).matchStatus,
+    ).toBe('POSTPONED');
+
+    expect(
+      classifyCricketLifecycle({
+        state: 'Delay',
+        statusText: 'Play delayed due to wet outfield',
+        hasScores: false,
+      }).matchStatus,
+    ).toBe('DELAYED');
+
+    expect(
+      classifyCricketLifecycle({
+        state: 'Upcoming',
+        statusText: 'Match starts at Dec 27, 13:30 GMT',
+        hasScores: false,
+      }).matchStatus,
+    ).toBe('UPCOMING');
+
+    // 2. UTC parsing + IST conversion (including midnight date rollover) + overdue check without auto-completing
+    const indSlUtc = parseProviderUtcDate(undefined, 'Match starts at Dec 27, 13:30 GMT', new Date('2026-12-27T10:00:00.000Z'));
+    expect(indSlUtc?.toISOString()).toBe('2026-12-27T13:30:00.000Z');
+    expect(formatUtcToIst(indSlUtc) ?? '').toMatch(/7:00\s*pm\s*IST/i);
+
+    const midnightRollover = parseProviderUtcDate('2026-12-27 23:00:00');
+    expect(midnightRollover?.toISOString()).toBe('2026-12-27T23:00:00.000Z');
+    expect(formatUtcToIst(midnightRollover) ?? '').toContain('28 Dec');
+
+    expect(
+      isScheduledStartOverdue(indSlUtc, new Date('2026-12-28T06:00:00.000Z').getTime()),
+    ).toBe(true);
+
+    // 3. API.SH ?status=recent must NOT overwrite non-completed matches to COMPLETED, while doubleheaders remain distinct
+    const listFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('status=live')) {
+        return new Response(
+          JSON.stringify({ matches: [], count: 0 }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('status=recent')) {
+        return new Response(
+          JSON.stringify({
+            matches: [
+              {
+                match_id: 151668,
+                series_id: 99,
+                series_name: 'Sri Lanka Women tour of India, 2026',
+                description: '4th T20I',
+                format: 'T20',
+                state: 'Complete',
+                status: 'India Women won by 17 runs',
+                start_time: '2026-12-27T13:30:00.000Z',
+                end_time: '2026-12-27T17:00:00.000Z',
+                team1: { id: 1, name: 'India Women' },
+                team2: { id: 2, name: 'Sri Lanka Women' },
+              },
+              {
+                match_id: 171907,
+                series_id: 100,
+                series_name: 'The Ashes',
+                description: '4th Test',
+                format: 'Test',
+                state: 'Stumps',
+                status: 'Day 2: Stumps - England trail by 40 runs',
+                start_time: '2026-12-26T23:30:00.000Z',
+                team1: { id: 3, name: 'Australia' },
+                team2: { id: 4, name: 'England' },
+              },
+            ],
+            count: 2,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('status=upcoming')) {
+        return new Response(
+          JSON.stringify({
+            matches: [
+              {
+                match_id: 185756,
+                series_id: 105,
+                series_name: 'Philippines Women tour of Indonesia',
+                description: '1st T20I',
+                format: 'T20',
+                state: 'Upcoming',
+                status: 'Match starts at Dec 29, 01:30 GMT',
+                start_time: '2026-12-29T01:30:00.000Z',
+                team1: { id: 50, name: 'Indonesia Women' },
+                team2: { id: 51, name: 'Philippines Women' },
+              },
+              {
+                match_id: 185757,
+                series_id: 105,
+                series_name: 'Philippines Women tour of Indonesia',
+                description: '2nd T20I',
+                format: 'T20',
+                state: 'Upcoming',
+                status: 'Match starts at Dec 29, 06:00 GMT',
+                start_time: '2026-12-29T06:00:00.000Z',
+                team1: { id: 50, name: 'Indonesia Women' },
+                team2: { id: 51, name: 'Philippines Women' },
+              },
+            ],
+            count: 2,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ matches: [] }), { status: 200 });
+    });
+
+    const apish = new ApishCricketProvider('ash_test', 'https://api.api.sh', listFetch as typeof fetch);
+    const catalog = await apish.fetchCurrentMatches({ includeRecent: true, includeUpcoming: true });
+    const indSl = catalog.matches.find((m) => m.externalMatchId === '151668');
+    const ashes = catalog.matches.find((m) => m.externalMatchId === '171907');
+    expect(indSl?.matchStatus).toBe('COMPLETED');
+    expect(indSl?.matchNumberLabel).toBe('4th T20I');
+    expect(ashes?.matchStatus).toBe('LIVE'); // Stumps in ?status=recent is NOT forced to COMPLETED!
+
+    // Seed an existing overdue UPCOMING row + an existing completed duplicate from cricketdata to test transition & cross-provider dedup
+    state.matches.set('live_apish_151668', {
+      id: 'live_apish_151668',
+      teamA: 'India Women',
+      teamB: 'Sri Lanka Women',
+      status: 'UPCOMING',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      matchNumberLabel: '4th T20I',
+      scheduledStartAt: new Date('2026-12-27T13:30:00.000Z'),
+      provider: 'apish',
+      externalMatchId: '151668',
+      providerIds: { apish: '151668' },
+      currentInnings: 1,
+      currentSequence: 0,
+      currentOver: 0,
+      currentCycleId: 'cyc_151668',
+      battingTeam: 'India Women',
+      bowlingTeam: 'Sri Lanka Women',
+      totalRuns: 0,
+      totalWickets: 0,
+      legalBalls: 0,
+      staleStatusWarning: false,
+      lastSyncedAt: new Date('2026-12-27T11:00:00.000Z'),
+      createdAt: new Date('2026-12-27T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-27T11:00:00.000Z'),
+    });
+    state.cycles.set('live_apish_151668:1', { id: 'cyc_151668', matchId: 'live_apish_151668', cycleNumber: 1 });
+
+    // Seed another overdue unverified UPCOMING match that provider drops (must NOT auto-mark COMPLETED)
+    state.matches.set('live_apish_overdue_orphan', {
+      id: 'live_apish_overdue_orphan',
+      teamA: 'Team X',
+      teamB: 'Team Y',
+      status: 'UPCOMING',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      scheduledStartAt: new Date('2026-12-27T10:00:00.000Z'),
+      provider: 'apish',
+      externalMatchId: '999999',
+      providerIds: { apish: '999999' },
+      currentInnings: 1,
+      currentSequence: 0,
+      currentOver: 0,
+      currentCycleId: 'cyc_orphan',
+      battingTeam: 'Team X',
+      bowlingTeam: 'Team Y',
+      totalRuns: 0,
+      totalWickets: 0,
+      legalBalls: 0,
+      staleStatusWarning: false,
+      lastSyncedAt: new Date('2026-12-27T09:00:00.000Z'),
+      createdAt: new Date('2026-12-27T09:00:00.000Z'),
+      updatedAt: new Date('2026-12-27T09:00:00.000Z'),
+    });
+
+    // Seed Thailand vs Uzbekistan completed under cricketdata so apish sync merges instead of duplicating
+    state.matches.set('live_cricketdata_thai_uzb', {
+      id: 'live_cricketdata_thai_uzb',
+      teamA: 'Thailand',
+      teamB: 'Uzbekistan',
+      status: 'COMPLETED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      provider: 'cricketdata',
+      externalMatchId: 'c36c30e2',
+      providerIds: { cricketdata: 'c36c30e2' },
+      resultText: 'Thailand won by 5 wkts',
+      currentInnings: 1,
+      currentSequence: 0,
+      currentOver: 0,
+      currentCycleId: 'cyc_thai',
+      battingTeam: 'Thailand',
+      bowlingTeam: 'Uzbekistan',
+      totalRuns: 0,
+      totalWickets: 0,
+      legalBalls: 0,
+      createdAt: new Date('2026-12-27T05:00:00.000Z'),
+      updatedAt: new Date('2026-12-27T08:00:00.000Z'),
+    });
+
+    // Mock full sync returning India vs Sri Lanka (COMPLETED), both Indonesia/Philippines doubleheaders, and Thailand vs Uzbekistan (COMPLETED)
+    const dedupProvider: import('../src/services/cricketData/types.js').CricketDataProvider = {
+      name: 'apish',
+      isConfigured: () => true,
+      async fetchCurrentMatches() {
+        return {
+          matches: [
+            indSl!,
+            ...catalog.matches.filter((m) => m.externalMatchId === '185756' || m.externalMatchId === '185757'),
+            {
+              externalMatchId: '185813',
+              provider: 'apish',
+              name: 'Thailand vs Uzbekistan',
+              teamA: 'Thailand',
+              teamB: 'Uzbekistan',
+              matchType: 'T20',
+              seriesName: 'Bilateral Series',
+              venue: null,
+              matchStatus: 'COMPLETED',
+              statusText: 'Thailand won by 5 wkts',
+              fetchedAt: new Date().toISOString(),
+              innings: [],
+            },
+          ],
+          hitsConsumed: 1,
+        };
+      },
+      async fetchLiveScoreUpdates() {
+        return this.fetchCurrentMatches();
+      },
+    };
+
+    invalidateMatchCache();
+    // Verify listMatches sees UPCOMING prior to sync
+    const beforeList = await listMatches();
+    const beforeItem = beforeList.find((m) => m.id === 'live_apish_151668');
+    expect(beforeItem?.status).toBe('UPCOMING');
+
+    state.quota.set('apish', {
+      provider: 'apish',
+      dateUtc: new Date().toISOString().slice(0, 10),
+      hitsUsedToday: 1,
+      creditsRemaining: 200,
+      creditsTotalLimit: 1000,
+    });
+    await cricketIngestionService.hydrateQuotaStateFromDb(undefined, [dedupProvider]);
+    await cricketIngestionService.syncLiveMatches({
+      force: true,
+      forceFullDiscovery: true,
+      providersOverride: [dedupProvider],
+    });
+
+    // Verify listMatches returns updated COMPLETED state, and UPCOMING doubleheaders sort chronologically
+    const afterList = await listMatches();
+    const afterItem = afterList.find((m) => m.id === 'live_apish_151668');
+    expect(afterItem?.status).toBe('COMPLETED');
+    expect(state.cycles.get('live_apish_151668:1')?.resultText).toBe('India Women won by 17 runs');
+
+    const upcomingDoubleheaders = afterList.filter(
+      (m) => m.id === 'live_apish_185756' || m.id === 'live_apish_185757',
+    );
+    expect(upcomingDoubleheaders.map((m) => m.matchNumberLabel)).toEqual(['1st T20I', '2nd T20I']);
+
+    // WebSocket broadcast emitted even though innings array was empty
+    const statusBroadcast = state.wsBroadcasts.find(
+      (b) => b.matchId === 'live_apish_151668' && b.type === 'match_state',
+    );
+    expect(statusBroadcast).toBeDefined();
+    expect(statusBroadcast.matchStatus).toBe('COMPLETED');
+
+    // Bilateral doubleheaders 1st T20I & 2nd T20I remain 2 separate fixtures
+    expect(state.matches.has('live_apish_185756')).toBe(true);
+    expect(state.matches.has('live_apish_185757')).toBe(true);
+
+    // Thailand vs Uzbekistan merged into the existing canonical row instead of creating a duplicate
+    const thaiRows = Array.from(state.matches.values()).filter((m) => m.teamA === 'Thailand');
+    expect(thaiRows).toHaveLength(1);
+    expect(thaiRows[0].providerIds).toMatchObject({ cricketdata: 'c36c30e2', apish: '185813' });
+
+    // Stale provider response trying to revert 151668 back to UPCOMING must be rejected
+    const staleRegressProvider: import('../src/services/cricketData/types.js').CricketDataProvider = {
+      name: 'apish',
+      isConfigured: () => true,
+      async fetchCurrentMatches() {
+        return {
+          matches: [
+            {
+              externalMatchId: '151668',
+              provider: 'apish',
+              name: 'India Women vs Sri Lanka Women',
+              teamA: 'India Women',
+              teamB: 'Sri Lanka Women',
+              matchType: 'T20',
+              seriesName: 'Sri Lanka Women tour of India, 2026',
+              venue: null,
+              matchStatus: 'UPCOMING',
+              statusText: 'Match starts at Dec 27, 13:30 GMT',
+              fetchedAt: new Date(Date.now() - 300_000).toISOString(),
+              innings: [],
+            },
+          ],
+          hitsConsumed: 1,
+        };
+      },
+      async fetchLiveScoreUpdates() {
+        return this.fetchCurrentMatches();
+      },
+    };
+    await cricketIngestionService.syncLiveMatches({
+      force: true,
+      forceFullDiscovery: true,
+      providersOverride: [staleRegressProvider],
+    });
+    expect(state.matches.get('live_apish_151668')?.status).toBe('COMPLETED');
+
+    // Unverified overdue orphan remains UPCOMING (not blindly auto-completed!)
+    expect(state.matches.get('live_apish_overdue_orphan')?.status).toBe('UPCOMING');
   });
 });

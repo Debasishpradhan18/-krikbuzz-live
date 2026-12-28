@@ -30,7 +30,7 @@ services:
       - key: APISH_POLL_INTERVAL_MS
         value: "60000"
       - key: APISH_MONTHLY_CREDIT_LIMIT
-        value: "900"
+        value: "990"
       - key: CRICKET_POLL_INTERVAL_MS
         value: "45000"
       - key: CRICKET_DAILY_HIT_LIMIT

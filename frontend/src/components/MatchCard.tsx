@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import {
   classifyMatchCategory,
+  formatLifecycleStatusText,
   getDataFreshnessState,
   getTeamScoreLine,
 } from '@/lib/cricketUi';
@@ -22,17 +23,7 @@ export function MatchCard({ match }: { match: MatchSummary }) {
   const scoreA = getTeamScoreLine(match, match.teamA);
   const scoreB = getTeamScoreLine(match, match.teamB);
 
-  const chaseText =
-    match.resultText ||
-    (match.score.target && match.score.target > match.score.runs && match.status === 'LIVE'
-      ? `${match.battingTeam} need ${match.score.target - match.score.runs} runs${
-          match.remainingBalls ? ` from ${match.remainingBalls} balls` : ''
-        }`
-      : match.status === 'UPCOMING'
-        ? 'Fixture scheduled'
-        : isDemo
-          ? 'Continuous T20 simulator active'
-          : 'Follow full Match Centre');
+  const chaseText = formatLifecycleStatusText(match);
 
   return (
     <Link
@@ -52,6 +43,11 @@ export function MatchCard({ match }: { match: MatchSummary }) {
               <span className="rounded bg-kb-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-kb-cyan border border-kb-border">
                 {(match.matchType ?? 'T20').toUpperCase()}
               </span>
+              {match.matchNumberLabel && (
+                <span className="rounded bg-kb-surface px-1.5 py-0.5 text-[10px] font-medium text-kb-text border border-kb-border/70">
+                  {match.matchNumberLabel}
+                </span>
+              )}
               {category !== 'Demo' && (
                 <span className="text-[10px] font-medium text-kb-muted">{category}</span>
               )}
@@ -67,9 +63,11 @@ export function MatchCard({ match }: { match: MatchSummary }) {
                 ? 'warning'
                 : isLive
                   ? 'live'
-                  : match.status === 'UPCOMING'
-                    ? 'info'
-                    : 'muted'
+                  : match.status === 'DELAYED' || match.status === 'POSTPONED' || match.staleStatusWarning
+                    ? 'warning'
+                    : match.status === 'UPCOMING'
+                      ? 'info'
+                      : 'muted'
             }
             className="shrink-0"
           >
@@ -83,6 +81,8 @@ export function MatchCard({ match }: { match: MatchSummary }) {
                 <span className="h-1.5 w-1.5 rounded-full bg-kb-live animate-pulse" />
                 LIVE
               </>
+            ) : match.staleStatusWarning && match.status === 'UPCOMING' ? (
+              'PENDING'
             ) : (
               match.status
             )}

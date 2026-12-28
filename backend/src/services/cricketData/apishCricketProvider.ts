@@ -1,6 +1,11 @@
 import {
+  parseProviderUtcDate,
+  toUtcIsoString,
+} from '../../utils/dateTime.js';
+import {
   CricketDataProvider,
   FetchMatchesOptions,
+  MatchLifecycleStatus,
   NormalizedBallEvent,
   NormalizedBatterStat,
   NormalizedBowlerStat,
@@ -15,6 +20,8 @@ import {
   ProviderAccountBalance,
   canonicalPlayerKey,
   canonicalPlayerName,
+  classifyCricketLifecycle,
+  isTerminalLifecycleStatus,
   oversToLegalBalls,
   redactProviderSecrets,
   sanitizeNonNeg,
@@ -124,6 +131,8 @@ interface ApishMatchDetailResponse {
   description?: string;
   format?: string;
   match_type?: string;
+  start_time?: number | string;
+  end_time?: number | string;
   complete?: boolean;
   state?: string;
   status?: string;
@@ -290,86 +299,6 @@ interface ApishCommentaryResponse {
   }>;
 }
 
-function classifyApishMatchStatus(params: {
-  state?: string | null;
-  statusText?: string | null;
-  complete?: boolean;
-  inningsCount: number;
-}): { matchStatus: 'UPCOMING' | 'LIVE' | 'COMPLETED'; isActivelyPlaying: boolean; isBreakOrDelayed: boolean } {
-  const stateLower = (params.state ?? '').toLowerCase();
-  const statusLower = (params.statusText ?? '').toLowerCase();
-
-  const isInPlayOrBreakState =
-    stateLower.includes('innings break') ||
-    statusLower.includes('innings break') ||
-    stateLower.includes('in progress') ||
-    stateLower.includes('stumps') ||
-    statusLower.includes('stumps') ||
-    stateLower.includes('lunch') ||
-    stateLower.includes('tea') ||
-    stateLower.includes('rain') ||
-    stateLower.includes('delay');
-
-  if (
-    stateLower === 'complete' ||
-    stateLower === 'completed' ||
-    stateLower === 'result' ||
-    stateLower === 'abandon' ||
-    stateLower === 'abandoned' ||
-    /\b(won by|match tied|no result|abandoned|match drawn|draw)\b/.test(statusLower) ||
-    (Boolean(params.complete) && !isInPlayOrBreakState)
-  ) {
-    return { matchStatus: 'COMPLETED', isActivelyPlaying: false, isBreakOrDelayed: false };
-  }
-
-  const isExplicitLive =
-    stateLower.includes('in progress') ||
-    stateLower === 'live' ||
-    stateLower.includes('stumps') ||
-    stateLower.includes('break') ||
-    stateLower.includes('lunch') ||
-    stateLower.includes('tea') ||
-    stateLower.includes('toss') ||
-    stateLower.includes('rain') ||
-    stateLower.includes('delay') ||
-    statusLower.includes('need ') ||
-    statusLower.includes('trail by') ||
-    statusLower.includes('lead by') ||
-    statusLower.includes('stumps') ||
-    statusLower.includes('opt to');
-
-  if (
-    stateLower === 'preview' ||
-    stateLower === 'upcoming' ||
-    stateLower === 'scheduled' ||
-    (params.inningsCount === 0 && !isExplicitLive)
-  ) {
-    return { matchStatus: 'UPCOMING', isActivelyPlaying: false, isBreakOrDelayed: false };
-  }
-
-  const isPaused =
-    stateLower.includes('stumps') ||
-    statusLower.includes('stumps') ||
-    stateLower.includes('innings break') ||
-    statusLower.includes('innings break') ||
-    stateLower.includes('lunch') ||
-    statusLower.includes('lunch break') ||
-    stateLower.includes('tea') ||
-    statusLower.includes('tea break') ||
-    stateLower.includes('rain') ||
-    statusLower.includes('rain') ||
-    stateLower.includes('delay') ||
-    statusLower.includes('wet outfield') ||
-    statusLower.includes('bad light') ||
-    statusLower.includes('play stopped');
-
-  return {
-    matchStatus: 'LIVE',
-    isActivelyPlaying: !isPaused,
-    isBreakOrDelayed: isPaused,
-  };
-}
-
 function formatVenue(venue?: { ground?: string; city?: string; country?: string }): string | null {
   if (!venue) return null;
   const parts = [venue.ground, venue.city, venue.country]
@@ -526,12 +455,32 @@ export class ApishCricketProvider implements CricketDataProvider {
 
     combinedInnings.sort((a, b) => a.inningsId - b.inningsId);
 
-    const { matchStatus, isActivelyPlaying, isBreakOrDelayed } = classifyApishMatchStatus({
+    const maxLegal =
+      matchType === 'ODI' || matchType === 'LIST A'
+        ? 300
+        : matchType === 'T10'
+          ? 60
+          : isLimitedOversFormat(matchType)
+            ? 120
+            : 0;
+    const chaseWon =
+      isLimitedOversFormat(matchType) &&
+      combinedInnings.length >= 2 &&
+      combinedInnings[1].runs >= combinedInnings[0].runs + 1;
+    const secondInnExhausted =
+      maxLegal > 0 &&
+      combinedInnings.length >= 2 &&
+      (combinedInnings[1].wickets >= 10 || combinedInnings[1].legalBalls >= maxLegal);
+
+    const lifecycle = classifyCricketLifecycle({
       state: entry.state,
       statusText,
-      complete: false,
-      inningsCount: combinedInnings.length,
+      completeFlag: false,
+      hasScores: combinedInnings.length > 0,
+      chaseWon,
+      secondInningsExhausted: secondInnExhausted,
     });
+    const finalMatchStatus: MatchLifecycleStatus = lifecycle.matchStatus;
 
     const innings: NormalizedInningsSnapshot[] = combinedInnings.map((inn, idx) => {
       const inningsNumber = idx + 1;
@@ -549,35 +498,21 @@ export class ApishCricketProvider implements CricketDataProvider {
         totalWickets: inn.wickets,
         legalBalls: inn.legalBalls,
         target,
-        status: matchStatus === 'LIVE' && isLatest ? 'LIVE' : 'COMPLETED',
+        status:
+          (finalMatchStatus === 'LIVE' || finalMatchStatus === 'DELAYED') && isLatest
+            ? 'LIVE'
+            : 'COMPLETED',
         batters: [],
         bowlers: [],
       };
     });
 
-    const maxLegal =
-      matchType === 'ODI' || matchType === 'LIST A'
-        ? 300
-        : matchType === 'T10'
-          ? 60
-          : isLimitedOversFormat(matchType)
-            ? 120
-            : 0;
-    const chaseWon =
-      isLimitedOversFormat(matchType) &&
-      innings.length >= 2 &&
-      innings[1].target !== null &&
-      innings[1].totalRuns >= innings[1].target;
-    const secondInnExhausted =
-      maxLegal > 0 &&
-      innings.length >= 2 &&
-      (innings[1].totalWickets >= 10 || innings[1].legalBalls >= maxLegal);
-
-    const finalMatchStatus: 'UPCOMING' | 'LIVE' | 'COMPLETED' =
-      chaseWon || secondInnExhausted ? 'COMPLETED' : matchStatus;
-    if (finalMatchStatus === 'COMPLETED') {
-      for (const inn of innings) inn.status = 'COMPLETED';
-    }
+    const scheduledStartAt = toUtcIsoString(parseProviderUtcDate(entry.start_time, statusText));
+    const scheduledEndAt = toUtcIsoString(parseProviderUtcDate(entry.end_time));
+    const completedAt =
+      finalMatchStatus === 'COMPLETED' || finalMatchStatus === 'ABANDONED'
+        ? scheduledEndAt || new Date().toISOString()
+        : null;
 
     return {
       externalMatchId: String(entry.match_id),
@@ -589,12 +524,17 @@ export class ApishCricketProvider implements CricketDataProvider {
       teamBLogo: entry.team2?.image || null,
       tossText: null,
       matchType,
+      matchNumberLabel: entry.description?.trim() || null,
+      rawProviderState: entry.state?.trim() || null,
+      scheduledStartAt,
+      scheduledEndAt,
+      completedAt,
       seriesName: entry.series_name?.trim() || null,
       venue: formatVenue(entry.venue),
       statusText,
       matchStatus: finalMatchStatus,
-      isActivelyPlaying: finalMatchStatus === 'COMPLETED' ? false : isActivelyPlaying,
-      isBreakOrDelayed: finalMatchStatus === 'COMPLETED' ? false : isBreakOrDelayed,
+      isActivelyPlaying: lifecycle.isActivelyPlaying,
+      isBreakOrDelayed: lifecycle.isBreakOrDelayed,
       detailLevel: 'list',
       hasScorecard: false,
       bbbEnabled: false,
@@ -622,42 +562,13 @@ export class ApishCricketProvider implements CricketDataProvider {
     );
     hitsConsumed += 1;
 
-    // Optional upcoming & recent when explicitly requested and within budget
-    const addEntries = (entries: ApishMatchListEntry[] | undefined, forceStatus?: 'UPCOMING' | 'COMPLETED') => {
+    // Never overwrite actual provider states with forced statuses: ?status=recent also includes live/upcoming items
+    const addEntries = (entries: ApishMatchListEntry[] | undefined) => {
       for (const entry of entries ?? []) {
         if (!entry?.match_id) continue;
-        const normalized = this.normalizeListEntry(entry);
-        if (forceStatus === 'COMPLETED' && normalized.matchStatus !== 'COMPLETED') {
-          normalized.matchStatus = 'COMPLETED';
-          normalized.isActivelyPlaying = false;
-          normalized.innings = normalized.innings.map((inn) => ({
-            ...inn,
-            status: 'COMPLETED',
-          }));
-        } else if (forceStatus === 'UPCOMING' && normalized.innings.length === 0) {
-          normalized.matchStatus = 'UPCOMING';
-          normalized.isActivelyPlaying = false;
-        }
-        byId.set(entry.match_id, normalized);
+        byId.set(entry.match_id, this.normalizeListEntry(entry));
       }
     };
-
-    if (options?.includeUpcoming && budgetAllows()) {
-      try {
-        const upRes = await this.requestJson<ApishMatchesResponse>(
-          '/cricbuzz/v1/matches?status=upcoming&type=all',
-        );
-        hitsConsumed += 1;
-        addEntries(upRes.matches, 'UPCOMING');
-      } catch (err) {
-        if (
-          err instanceof ApishProviderError &&
-          (err.httpStatus === 401 || err.httpStatus === 402 || err.httpStatus === 403)
-        ) {
-          throw err;
-        }
-      }
-    }
 
     if (options?.includeRecent && budgetAllows()) {
       try {
@@ -665,7 +576,7 @@ export class ApishCricketProvider implements CricketDataProvider {
           '/cricbuzz/v1/matches?status=recent&type=all',
         );
         hitsConsumed += 1;
-        addEntries(recRes.matches, 'COMPLETED');
+        addEntries(recRes.matches);
       } catch (err) {
         if (
           err instanceof ApishProviderError &&
@@ -676,7 +587,27 @@ export class ApishCricketProvider implements CricketDataProvider {
       }
     }
 
-    // Live entries applied last so active live state overrides stale recent/upcoming listings
+    if (options?.includeUpcoming && budgetAllows()) {
+      try {
+        const upRes = await this.requestJson<ApishMatchesResponse>(
+          '/cricbuzz/v1/matches?status=upcoming&type=all',
+        );
+        hitsConsumed += 1;
+        for (const entry of upRes.matches ?? []) {
+          if (!entry?.match_id || byId.has(entry.match_id)) continue;
+          byId.set(entry.match_id, this.normalizeListEntry(entry));
+        }
+      } catch (err) {
+        if (
+          err instanceof ApishProviderError &&
+          (err.httpStatus === 401 || err.httpStatus === 402 || err.httpStatus === 403)
+        ) {
+          throw err;
+        }
+      }
+    }
+
+    // Live entries applied last so active live state takes highest precedence
     addEntries(liveRes.matches);
 
     return {
@@ -1008,11 +939,11 @@ export class ApishCricketProvider implements CricketDataProvider {
       .slice()
       .sort((a, b) => (a.innings_id ?? 0) - (b.innings_id ?? 0));
 
-    const { matchStatus, isActivelyPlaying, isBreakOrDelayed } = classifyApishMatchStatus({
+    const { matchStatus, isActivelyPlaying, isBreakOrDelayed } = classifyCricketLifecycle({
       state: detail.state,
       statusText,
-      complete: Boolean(detail.complete || scorecard?.complete),
-      inningsCount: rawScorecardInnings.length || mini?.innings_scores?.length || 0,
+      completeFlag: Boolean(detail.complete || scorecard?.complete),
+      hasScores: (rawScorecardInnings.length || mini?.innings_scores?.length || 0) > 0,
     });
 
     const inningsIdMap = new Map<number, number>();
@@ -1400,7 +1331,7 @@ export class ApishCricketProvider implements CricketDataProvider {
           }
         : null;
 
-    let finalMatchStatus = matchStatus;
+    let finalMatchStatus: MatchLifecycleStatus = matchStatus;
     const latestSnap = inningsSnapshots[inningsSnapshots.length - 1];
     if (
       latestSnap &&
@@ -1414,6 +1345,9 @@ export class ApishCricketProvider implements CricketDataProvider {
       latestSnap.status = 'COMPLETED';
     }
 
+    const scheduledStartAt = toUtcIsoString(parseProviderUtcDate(detail.start_time, statusText));
+    const scheduledEndAt = toUtcIsoString(parseProviderUtcDate(detail.end_time));
+
     return {
       externalMatchId: String(detail.match_id),
       provider: 'apish',
@@ -1424,12 +1358,20 @@ export class ApishCricketProvider implements CricketDataProvider {
       teamBLogo: detail.team2?.image || null,
       tossText: buildTossText(detail),
       matchType,
+      matchNumberLabel: detail.description?.trim() || null,
+      rawProviderState: detail.state?.trim() || null,
+      scheduledStartAt,
+      scheduledEndAt,
+      completedAt:
+        finalMatchStatus === 'COMPLETED' || finalMatchStatus === 'ABANDONED'
+          ? scheduledEndAt || new Date().toISOString()
+          : null,
       seriesName: detail.series_name?.trim() || null,
       venue: formatVenue(detail.venue),
       statusText,
       matchStatus: finalMatchStatus,
-      isActivelyPlaying: finalMatchStatus === 'COMPLETED' ? false : isActivelyPlaying,
-      isBreakOrDelayed: finalMatchStatus === 'COMPLETED' ? false : isBreakOrDelayed,
+      isActivelyPlaying: isTerminalLifecycleStatus(finalMatchStatus) ? false : isActivelyPlaying,
+      isBreakOrDelayed: isTerminalLifecycleStatus(finalMatchStatus) ? false : isBreakOrDelayed,
       detailLevel: scorecard ? 'full' : 'quick',
       hasScorecard,
       bbbEnabled: balls.length > 0,

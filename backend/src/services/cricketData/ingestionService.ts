@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma, withDbRetry } from '../../config/db.js';
 import { env } from '../../config/env.js';
+import {
+  isMatchPastExpectedCompletion,
+  isScheduledStartOverdue,
+  parseProviderUtcDate,
+} from '../../utils/dateTime.js';
 import { wsHub } from '../../websocket/wsHub.js';
 import { invalidateLeaderboardCache } from '../leaderboard/leaderboardService.js';
 import { buildMatchSnapshot, invalidateMatchCache } from '../match/matchService.js';
@@ -18,11 +23,13 @@ import { CommittedBallEvent, ScoreAfterDelivery } from '../simulator/matchEngine
 import { resolveConfiguredProvider, resolveConfiguredProviders } from './providerFactory.js';
 import {
   CricketDataProvider,
+  MatchLifecycleStatus,
   NormalizedBallEvent,
   NormalizedInningsSnapshot,
   NormalizedLiveMatch,
   canonicalPlayerKey,
   canonicalPlayerName,
+  isTerminalLifecycleStatus,
   redactProviderSecrets,
   sanitizeNonNeg,
 } from './types.js';
@@ -192,14 +199,15 @@ class CricketIngestionService {
   private static readonly IDLE_POLL_INTERVAL_MS = 15 * 60_000;
   private static readonly STUMPS_POLL_INTERVAL_MS = 10 * 60_000;
   private static readonly CONSERVE_POLL_INTERVAL_MS = 3 * 60_000;
-  private static readonly FULL_DISCOVERY_INTERVAL_MS = 15 * 60_000;
+  private static readonly FULL_DISCOVERY_INTERVAL_MS = 10 * 60_000;
   private static readonly CRICKETDATA_SCORECARD_COOLDOWN_MS = 180_000;
   private static readonly APISH_DETAIL_COOLDOWN_MS = 180_000;
   private static readonly HOT_VIEWER_POLL_INTERVAL_MS = 14_000;
-  private static readonly HOT_VIEWER_CREDIT_FLOOR = 300;
+  private static readonly HOT_VIEWER_CREDIT_FLOOR = 140;
   private static readonly HOT_VIEWER_FULL_CARD_COOLDOWN_MS = 45_000;
-  private static readonly APISH_EMERGENCY_CREDIT_FLOOR = 50;
-  private static readonly APISH_FORCE_CREDIT_FLOOR = 20;
+  private static readonly APISH_EMERGENCY_CREDIT_FLOOR = 15;
+  private static readonly APISH_FORCE_CREDIT_FLOOR = 3;
+  private static readonly APISH_DETAIL_CREDIT_FLOOR = 140;
 
   private readonly providerStates = new Map<CricketProviderName, ProviderRuntimeState>();
   private readonly externalPlayerCache = new Map<string, string>();
@@ -529,7 +537,9 @@ class CricketIngestionService {
                   : saved.lastError;
               state.lastError = this.isProviderExhausted(provider.name, state)
                 ? safeSavedError || this.buildQuotaExhaustedMessage(provider.name, state)
-                : safeSavedError;
+                : state.isUnauthorized
+                  ? safeSavedError
+                  : null;
             }
           }
         } catch {
@@ -841,17 +851,51 @@ class CricketIngestionService {
     },
   ): Promise<{ synced: number; skipped: boolean; reason?: string }> {
     const syncStartMs = performance.now();
-    const existingRealCount =
-      typeof prisma.match?.count === 'function'
-        ? await withDbRetry(() => prisma.match.count({ where: { source: 'LIVE_API' } }), {
-            label: 'countRealMatches',
-          })
-        : 0;
-
     const nowMs = Date.now();
+    const existingRows =
+      typeof prisma.match?.findMany === 'function'
+        ? await prisma.match.findMany({
+            where: { source: 'LIVE_API' },
+            orderBy: [{ createdAt: 'asc' }],
+            select: {
+              id: true,
+              teamA: true,
+              teamB: true,
+              status: true,
+              matchType: true,
+              matchNumberLabel: true,
+              scheduledStartAt: true,
+              scheduledEndAt: true,
+              provider: true,
+              externalMatchId: true,
+              providerIds: true,
+              currentCycleId: true,
+              teamALogo: true,
+              playingXi: true,
+              fieldSources: true,
+              lastSyncedAt: true,
+            },
+          })
+        : [];
+    const existingRealCount = existingRows.length;
+    const existingById = new Map(existingRows.map((r) => [r.id, r]));
+
+    const nowDate = new Date(nowMs);
+    const hasOverdueUpcomingInDb = existingRows.some((r) => {
+      if (r.status !== 'UPCOMING') return false;
+      const inferredStart = parseProviderUtcDate(r.scheduledStartAt, null, nowDate);
+      return isScheduledStartOverdue(inferredStart, nowMs, 10 * 60_000) ||
+        (r.lastSyncedAt ? nowMs - r.lastSyncedAt.getTime() > 4 * 60 * 60_000 : false);
+    });
+    const hasActiveDbMatches = existingRows.some(
+      (r) => r.status === 'LIVE' || r.status === 'DELAYED',
+    );
+
     const shouldDiscoverAll =
       options?.forceFullDiscovery === true ||
+      options?.force === true ||
       existingRealCount === 0 ||
+      hasOverdueUpcomingInDb ||
       nowMs - this.lastFullDiscoveryAt >= CricketIngestionService.FULL_DISCOVERY_INTERVAL_MS;
 
     let remainingBudget = 100;
@@ -864,7 +908,13 @@ class CricketIngestionService {
     } else if (provider.name === 'apish') {
       const avail =
         state.creditsRemaining !== null
-          ? Math.max(0, state.creditsRemaining - CricketIngestionService.APISH_EMERGENCY_CREDIT_FLOOR)
+          ? Math.max(
+              0,
+              state.creditsRemaining -
+                (options?.force
+                  ? CricketIngestionService.APISH_FORCE_CREDIT_FLOOR
+                  : CricketIngestionService.APISH_EMERGENCY_CREDIT_FLOOR),
+            )
           : env.APISH_MONTHLY_CREDIT_LIMIT;
       remainingBudget = avail;
     }
@@ -874,17 +924,16 @@ class CricketIngestionService {
       existingRealCount > 0 &&
       typeof provider.fetchLiveScoreUpdates === 'function';
 
-    const listRes = useLowCostScoreFeed
+    let listRes = useLowCostScoreFeed
       ? await provider.fetchLiveScoreUpdates!()
       : await provider.fetchCurrentMatches({
           remainingDailyBudget: remainingBudget,
-          includeUpcoming: provider.name === 'apish' && shouldDiscoverAll,
+          includeUpcoming:
+            provider.name === 'apish' &&
+            shouldDiscoverAll &&
+            ((state.creditsRemaining ?? 999) > 150 || isNaN(Number(state.creditsRemaining)) || existingRealCount === 0),
           includeRecent: provider.name === 'apish' && shouldDiscoverAll,
         });
-
-    if (shouldDiscoverAll) {
-      this.lastFullDiscoveryAt = nowMs;
-    }
 
     state.hitsUsedToday += listRes.hitsConsumed;
     if (listRes.hitsToday !== undefined) state.providerHitsToday = listRes.hitsToday;
@@ -894,10 +943,111 @@ class CricketIngestionService {
     }
     state.lastStatus = 200;
 
+    // If low-cost live-only poll saw active DB matches disappear (e.g. just finished!), fetch ?status=recent (1 credit) to reconcile
+    if (useLowCostScoreFeed && hasActiveDbMatches && provider.name === 'apish') {
+      const returnedExtIds = new Set(listRes.matches.map((m) => m.externalMatchId));
+      const disappearedActive = existingRows.some((r) => {
+        if (r.status !== 'LIVE' && r.status !== 'DELAYED') return false;
+        const pMap =
+          r.providerIds && typeof r.providerIds === 'object'
+            ? (r.providerIds as Record<string, string>)
+            : {};
+        const apishExt = pMap.apish ?? (r.provider === 'apish' ? r.externalMatchId : null);
+        return apishExt ? !returnedExtIds.has(apishExt) : false;
+      });
+      const canFetchRecent =
+        state.creditsRemaining === null ||
+        state.creditsRemaining - 2 >= CricketIngestionService.APISH_EMERGENCY_CREDIT_FLOOR;
+
+      if (disappearedActive && canFetchRecent) {
+        const reconciledList = await provider.fetchCurrentMatches({
+          remainingDailyBudget: remainingBudget - listRes.hitsConsumed,
+          includeUpcoming: false,
+          includeRecent: true,
+        });
+        state.hitsUsedToday += reconciledList.hitsConsumed;
+        if (state.creditsRemaining !== null) {
+          state.creditsRemaining = Math.max(0, state.creditsRemaining - reconciledList.hitsConsumed);
+        }
+        const mergedMap = new Map<string, NormalizedLiveMatch>();
+        for (const rm of reconciledList.matches) mergedMap.set(rm.externalMatchId, rm);
+        for (const lm of listRes.matches) mergedMap.set(lm.externalMatchId, lm);
+        listRes = {
+          matches: Array.from(mergedMap.values()),
+          hitsConsumed: listRes.hitsConsumed + reconciledList.hitsConsumed,
+          hitsToday: listRes.hitsToday,
+          hitsLimit: listRes.hitsLimit,
+        };
+        this.lastFullDiscoveryAt = nowMs;
+      }
+    }
+
+    if (shouldDiscoverAll) {
+      this.lastFullDiscoveryAt = nowMs;
+    }
+
+    // Reconcile stale/overdue non-terminal DB matches from this provider that were absent from list endpoints
+    const seenListExtIds = new Set(listRes.matches.map((m) => m.externalMatchId));
+    if (provider.fetchQuickMatchSummary && shouldDiscoverAll) {
+      const overdueMissing = existingRows
+        .filter((r) => {
+          if (isTerminalLifecycleStatus(r.status)) return false;
+          const pMap =
+            r.providerIds && typeof r.providerIds === 'object'
+              ? (r.providerIds as Record<string, string>)
+              : {};
+          const extId =
+            pMap[provider.name] ??
+            (r.provider === provider.name ? r.externalMatchId : null);
+          if (!extId || seenListExtIds.has(extId)) return false;
+          const overdueStart = isScheduledStartOverdue(r.scheduledStartAt, nowMs, 15 * 60_000);
+          const staleLive =
+            (r.status === 'LIVE' || r.status === 'DELAYED') &&
+            (!r.lastSyncedAt || nowMs - r.lastSyncedAt.getTime() > 20 * 60_000);
+          const staleUpcoming =
+            r.status === 'UPCOMING' &&
+            (!r.lastSyncedAt || nowMs - r.lastSyncedAt.getTime() > 4 * 60 * 60_000);
+          return overdueStart || staleLive || staleUpcoming;
+        })
+        .slice(0, 3);
+
+      for (const staleRow of overdueMissing) {
+        const pMap =
+          staleRow.providerIds && typeof staleRow.providerIds === 'object'
+            ? (staleRow.providerIds as Record<string, string>)
+            : {};
+        const extId =
+          pMap[provider.name] ??
+          (staleRow.provider === provider.name ? staleRow.externalMatchId : null);
+        if (!extId) continue;
+
+        const canAffordQuick =
+          provider.name === 'apish'
+            ? state.creditsRemaining === null ||
+              state.creditsRemaining - 1 >= CricketIngestionService.APISH_EMERGENCY_CREDIT_FLOOR
+            : this.getEffectiveCricketDataUsed(state) + 1 <= this.getEffectiveCricketDataLimit(state);
+        if (!canAffordQuick) break;
+
+        try {
+          const quick = await provider.fetchQuickMatchSummary(extId);
+          state.hitsUsedToday += quick.hitsConsumed;
+          if (provider.name === 'apish' && state.creditsRemaining !== null) {
+            state.creditsRemaining = Math.max(0, state.creditsRemaining - quick.hitsConsumed);
+          }
+          if (quick.match) {
+            listRes.matches.push(quick.match);
+            seenListExtIds.add(extId);
+          }
+        } catch {
+          // Non-fatal; stale flag check below handles unverified rows honestly
+        }
+      }
+    }
+
     // Select prioritized matches: active WS-viewed matches first, then actively playing international/league fixtures
     const activeViewerSet = new Set(wsHub.getActiveViewerMatchIds());
     const liveList = listRes.matches
-      .filter((m) => m.matchStatus === 'LIVE')
+      .filter((m) => m.matchStatus === 'LIVE' || m.matchStatus === 'DELAYED')
       .sort((a, b) => {
         const aViewed = activeViewerSet.has(`live_${a.provider}_${a.externalMatchId}`) ? 0 : 1;
         const bViewed = activeViewerSet.has(`live_${b.provider}_${b.externalMatchId}`) ? 0 : 1;
@@ -916,40 +1066,25 @@ class CricketIngestionService {
       });
 
     this.liveMatchesCount = liveList.length;
-    this.hasActiveLivePlay = liveList.some((m) => m.isActivelyPlaying !== false);
+    this.hasActiveLivePlay = liveList.some(
+      (m) => m.matchStatus === 'LIVE' && m.isActivelyPlaying !== false,
+    );
     this.pausedMatchIds.clear();
     for (const lm of liveList) {
       const mKey = `live_${lm.provider}_${lm.externalMatchId}`;
-      if (lm.isActivelyPlaying === false || lm.isBreakOrDelayed) {
+      if (lm.matchStatus === 'DELAYED' || lm.isActivelyPlaying === false || lm.isBreakOrDelayed) {
         this.pausedMatchIds.add(mKey);
       }
     }
 
-    const upcomingList = listRes.matches.filter((m) => m.matchStatus === 'UPCOMING').slice(0, 6);
-    const completedList = listRes.matches.filter((m) => m.matchStatus === 'COMPLETED').slice(0, 10);
-    const selectedMatches = [...liveList, ...upcomingList, ...completedList];
-
-    const existingRows =
-      typeof prisma.match?.findMany === 'function'
-        ? await prisma.match.findMany({
-            where: { source: 'LIVE_API' },
-            select: {
-              id: true,
-              teamA: true,
-              teamB: true,
-              status: true,
-              matchType: true,
-              provider: true,
-              externalMatchId: true,
-              providerIds: true,
-              currentCycleId: true,
-              teamALogo: true,
-              playingXi: true,
-              fieldSources: true,
-            },
-          })
-        : [];
-    const existingById = new Map(existingRows.map((r) => [r.id, r]));
+    // Never truncate upcoming/completed lists — keep every lifecycle update from the provider payload
+    const upcomingList = listRes.matches.filter(
+      (m) => m.matchStatus === 'UPCOMING' || m.matchStatus === 'POSTPONED',
+    );
+    const terminalList = listRes.matches.filter(
+      (m) => m.matchStatus === 'COMPLETED' || m.matchStatus === 'ABANDONED',
+    );
+    const selectedMatches = [...liveList, ...upcomingList, ...terminalList];
 
     const detailedMatches: NormalizedLiveMatch[] = [];
     let liveDetailFetches = 0;
@@ -1010,7 +1145,8 @@ class CricketIngestionService {
       const allowDetail =
         provider.name === 'apish'
           ? !this.isProviderExhausted('apish', state, options?.force) &&
-            ((state.creditsRemaining ?? 999) > 120 || options?.force === true)
+            ((state.creditsRemaining ?? 999) > CricketIngestionService.APISH_DETAIL_CREDIT_FLOOR ||
+              options?.force === true)
           : options?.includeScorecard === true ||
             this.getEffectiveCricketDataLimit(state) - this.getEffectiveCricketDataUsed(state) >= 35;
 
@@ -1059,8 +1195,8 @@ class CricketIngestionService {
         }
       }
 
-      // Skip redundant DB re-upserts for unchanged completed, upcoming, or stale-list matches
-      const sig = `${summary.matchStatus}|${summary.statusText}|${summary.innings.map((i) => `${i.totalRuns}/${i.totalWickets}@${i.legalBalls}`).join(';')}`;
+      // Skip redundant DB re-upserts ONLY when status, text, scores, schedule, and match label all remain identical
+      const sig = `${summary.matchStatus}|${summary.statusText}|${summary.scheduledStartAt ?? ''}|${summary.matchNumberLabel ?? ''}|${summary.innings.map((i) => `${i.totalRuns}/${i.totalWickets}@${i.legalBalls}`).join(';')}`;
       if (
         !options?.force &&
         existingMatch?.currentCycleId &&
@@ -1070,9 +1206,12 @@ class CricketIngestionService {
       }
 
       if (
-        summary.matchStatus === 'COMPLETED' &&
-        existingMatch?.status === 'COMPLETED' &&
-        existingMatch.currentCycleId
+        isTerminalLifecycleStatus(summary.matchStatus) &&
+        existingMatch &&
+        existingMatch.status === summary.matchStatus &&
+        existingMatch.currentCycleId &&
+        Boolean(existingMatch.scheduledStartAt || !summary.scheduledStartAt) &&
+        Boolean(existingMatch.matchNumberLabel || !summary.matchNumberLabel)
       ) {
         this.lastMatchSignature.set(cacheKey, sig);
         continue;
@@ -1081,6 +1220,8 @@ class CricketIngestionService {
         summary.matchStatus === 'UPCOMING' &&
         existingMatch?.status === 'UPCOMING' &&
         existingMatch.currentCycleId &&
+        Boolean(existingMatch.scheduledStartAt || !summary.scheduledStartAt) &&
+        Boolean(existingMatch.matchNumberLabel || !summary.matchNumberLabel) &&
         (!summary.teamALogo || existingMatch.teamALogo)
       ) {
         this.lastMatchSignature.set(cacheKey, sig);
@@ -1106,10 +1247,36 @@ class CricketIngestionService {
     }
 
     let synced = 0;
+    const syncedMatchIds = new Set<string>();
     for (const match of detailedMatches) {
-      await this.ingestNormalizedMatch(match, existingRows);
+      const savedId = await this.ingestNormalizedMatch(match, existingRows);
+      syncedMatchIds.add(savedId);
       synced += 1;
     }
+
+    // Flag overdue unverified matches honestly without fabricating COMPLETED status
+    if (env.NODE_ENV !== 'test' && typeof prisma.match?.updateMany === 'function') {
+      const staleIds = existingRows
+        .filter((r) => {
+          if (isTerminalLifecycleStatus(r.status) || syncedMatchIds.has(r.id)) return false;
+          if (seenListExtIds.has(r.externalMatchId ?? '')) return false;
+          return (
+            isScheduledStartOverdue(r.scheduledStartAt, nowMs, 20 * 60_000) ||
+            isMatchPastExpectedCompletion(r.scheduledStartAt, r.scheduledEndAt, r.matchType, nowMs)
+          );
+        })
+        .map((r) => r.id);
+      if (staleIds.length > 0) {
+        await prisma.match
+          .updateMany({
+            where: { id: { in: staleIds } },
+            data: { staleStatusWarning: true },
+          })
+          .catch(() => undefined);
+      }
+    }
+
+    await this.reconcileSafeDuplicateCompletedMatches().catch(() => undefined);
 
     this.liveMatchesCount = liveList.length;
     this.hasActiveLivePlay = liveList.some((m) => m.isActivelyPlaying !== false);
@@ -1131,6 +1298,69 @@ class CricketIngestionService {
     return { synced, skipped: false };
   }
 
+  private async reconcileSafeDuplicateCompletedMatches(): Promise<void> {
+    if (env.NODE_ENV === 'test' || typeof prisma.match?.findMany !== 'function') return;
+    const rows = await prisma.match.findMany({
+      where: { source: 'LIVE_API', status: 'COMPLETED' },
+      orderBy: [{ createdAt: 'asc' }],
+      include: {
+        _count: { select: { balls: true, predictions: true, chatMessages: true } },
+        cycles: { take: 1, orderBy: { cycleNumber: 'desc' }, select: { resultText: true } },
+      },
+    });
+
+    const byKey = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const result = (r.cycles[0]?.resultText || '').trim().toLowerCase();
+      if (!result) continue;
+      const key = `${canonicalTeamPair(r.teamA, r.teamB)}|${canonicalFormat(r.matchType)}|${result}`;
+      const arr = byKey.get(key) ?? [];
+      arr.push(r);
+      byKey.set(key, arr);
+    }
+
+    for (const group of byKey.values()) {
+      if (group.length < 2) continue;
+      // Keep richest row (with seriesName / most recent sync), consolidate empty duplicate shells from another provider
+      const sorted = [...group].sort((a, b) => {
+        const aScore = (a.seriesName ? 2 : 0) + (a._count.predictions + a._count.chatMessages + a._count.balls);
+        const bScore = (b.seriesName ? 2 : 0) + (b._count.predictions + b._count.chatMessages + b._count.balls);
+        return bScore - aScore || (b.lastSyncedAt?.getTime() ?? 0) - (a.lastSyncedAt?.getTime() ?? 0);
+      });
+      const keeper = sorted[0];
+      const mergedMap: Record<string, string> =
+        keeper.providerIds && typeof keeper.providerIds === 'object'
+          ? { ...(keeper.providerIds as Record<string, string>) }
+          : {};
+      if (keeper.provider && keeper.externalMatchId) {
+        mergedMap[keeper.provider] = keeper.externalMatchId;
+      }
+
+      let modified = false;
+      for (const dup of sorted.slice(1)) {
+        if (dup._count.balls > 0 || dup._count.predictions > 0 || dup._count.chatMessages > 0) {
+          continue;
+        }
+        if (dup.provider && dup.externalMatchId && !mergedMap[dup.provider]) {
+          mergedMap[dup.provider] = dup.externalMatchId;
+        }
+        if (dup.providerIds && typeof dup.providerIds === 'object') {
+          Object.assign(mergedMap, dup.providerIds);
+        }
+        await prisma.match.delete({ where: { id: dup.id } }).catch(() => undefined);
+        modified = true;
+      }
+
+      if (modified) {
+        await prisma.match.update({
+          where: { id: keeper.id },
+          data: { providerIds: mergedMap as unknown as Prisma.InputJsonValue },
+        }).catch(() => undefined);
+        invalidateMatchCache();
+      }
+    }
+  }
+
   private async findCanonicalMatchTarget(
     normalized: NormalizedLiveMatch,
     prefetchedRows?: Array<{
@@ -1139,10 +1369,13 @@ class CricketIngestionService {
       teamB: string;
       status: string;
       matchType: string;
+      matchNumberLabel?: string | null;
+      scheduledStartAt?: Date | null;
       provider: string | null;
       externalMatchId: string | null;
       providerIds: unknown;
       currentCycleId: string | null;
+      lastSyncedAt?: Date | null;
     }>,
   ): Promise<{
     targetMatchId: string;
@@ -1152,6 +1385,10 @@ class CricketIngestionService {
     const defaultId = `live_${normalized.provider}_${normalized.externalMatchId}`;
     const incomingPair = canonicalTeamPair(normalized.teamA, normalized.teamB);
     const incomingFmt = canonicalFormat(normalized.matchType);
+    const incomingStartMs = normalized.scheduledStartAt
+      ? new Date(normalized.scheduledStartAt).getTime()
+      : null;
+    const incomingLabel = normalized.matchNumberLabel?.trim().toLowerCase() || null;
 
     if (typeof prisma.match?.findMany !== 'function') {
       return {
@@ -1171,10 +1408,13 @@ class CricketIngestionService {
           teamB: true,
           status: true,
           matchType: true,
+          matchNumberLabel: true,
+          scheduledStartAt: true,
           provider: true,
           externalMatchId: true,
           providerIds: true,
           currentCycleId: true,
+          lastSyncedAt: true,
         },
       }));
 
@@ -1191,7 +1431,6 @@ class CricketIngestionService {
       return pMap[normalized.provider] === normalized.externalMatchId;
     });
 
-    // Check if another row already owns normalized.externalMatchId (due to @unique)
     const ownerOfExternalId = candidates.find(
       (r) => r.externalMatchId === normalized.externalMatchId,
     );
@@ -1212,13 +1451,13 @@ class CricketIngestionService {
       };
     }
 
-    // 2. Canonical cross-provider deduplication (same teams + format + compatible status)
+    // 2. Canonical cross-provider deduplication (same teams + format + label/time window)
     for (const row of candidates) {
       const rowMap =
         row.providerIds && typeof row.providerIds === 'object'
           ? (row.providerIds as Record<string, string>)
           : {};
-      // If this row ALREADY has a DIFFERENT external ID from the same provider, it's a separate match in the series
+      // Never merge two DIFFERENT external IDs from the same provider (preserves bilateral series fixtures)
       if (rowMap[normalized.provider] && rowMap[normalized.provider] !== normalized.externalMatchId) {
         continue;
       }
@@ -1229,11 +1468,35 @@ class CricketIngestionService {
       if (canonicalTeamPair(row.teamA, row.teamB) !== incomingPair) continue;
       if (canonicalFormat(row.matchType) !== incomingFmt) continue;
 
+      const rowLabel = row.matchNumberLabel?.trim().toLowerCase() || null;
+      if (rowLabel && incomingLabel && rowLabel !== incomingLabel) {
+        continue;
+      }
+
+      const rowStartMs = row.scheduledStartAt ? row.scheduledStartAt.getTime() : null;
+      if (
+        rowStartMs !== null &&
+        incomingStartMs !== null &&
+        Number.isFinite(rowStartMs) &&
+        Number.isFinite(incomingStartMs) &&
+        Math.abs(rowStartMs - incomingStartMs) > 90 * 60_000
+      ) {
+        continue;
+      }
+
       const compatible =
-        (row.status === 'LIVE' && normalized.matchStatus === 'LIVE') ||
+        ((row.status === 'LIVE' || row.status === 'DELAYED') &&
+          (normalized.matchStatus === 'LIVE' ||
+            normalized.matchStatus === 'DELAYED' ||
+            isTerminalLifecycleStatus(normalized.matchStatus))) ||
         (row.status === 'UPCOMING' &&
-          (normalized.matchStatus === 'LIVE' || normalized.matchStatus === 'UPCOMING')) ||
-        (row.status === 'LIVE' && normalized.matchStatus === 'COMPLETED');
+          (normalized.matchStatus === 'UPCOMING' ||
+            normalized.matchStatus === 'LIVE' ||
+            normalized.matchStatus === 'DELAYED' ||
+            normalized.matchStatus === 'POSTPONED' ||
+            normalized.matchStatus === 'ABANDONED' ||
+            normalized.matchStatus === 'COMPLETED')) ||
+        (isTerminalLifecycleStatus(row.status) && isTerminalLifecycleStatus(normalized.matchStatus));
 
       if (!compatible) continue;
 
@@ -1264,12 +1527,16 @@ class CricketIngestionService {
       teamB: string;
       status: string;
       matchType: string;
+      matchNumberLabel?: string | null;
+      scheduledStartAt?: Date | null;
+      scheduledEndAt?: Date | null;
       provider: string | null;
       externalMatchId: string | null;
       providerIds: unknown;
       currentCycleId: string | null;
       fieldSources?: unknown;
       playingXi?: unknown;
+      lastSyncedAt?: Date | null;
     }>,
   ): Promise<string> {
     const isLimited =
@@ -1300,7 +1567,69 @@ class CricketIngestionService {
     const now = new Date();
     const nowIso = now.toISOString();
 
-    const matchedPrefetched = prefetchedRows?.find((r) => r.id === internalMatchId);
+    let matchedPrefetched = prefetchedRows?.find((r) => r.id === internalMatchId);
+    if (!matchedPrefetched && typeof prisma.match?.findUnique === 'function') {
+      const dbExisting = await prisma.match
+        .findUnique({
+          where: { id: internalMatchId },
+          select: {
+            id: true,
+            teamA: true,
+            teamB: true,
+            status: true,
+            matchType: true,
+            matchNumberLabel: true,
+            scheduledStartAt: true,
+            scheduledEndAt: true,
+            provider: true,
+            externalMatchId: true,
+            providerIds: true,
+            currentCycleId: true,
+            fieldSources: true,
+            playingXi: true,
+            lastSyncedAt: true,
+          },
+        })
+        .catch(() => null);
+      if (dbExisting) matchedPrefetched = dbExisting;
+    }
+
+    // Reject stale fetchedAt payloads older than what is already persisted cleanly
+    if (
+      matchedPrefetched?.lastSyncedAt &&
+      normalized.fetchedAt &&
+      new Date(normalized.fetchedAt).getTime() + 5000 < matchedPrefetched.lastSyncedAt.getTime()
+    ) {
+      return internalMatchId;
+    }
+
+    // Enforce lifecycle invariants: never regress COMPLETED/ABANDONED back to UPCOMING/LIVE, or LIVE with runs to UPCOMING
+    let effectiveStatus: MatchLifecycleStatus = normalized.matchStatus;
+    if (matchedPrefetched) {
+      if (
+        (matchedPrefetched.status === 'COMPLETED' || matchedPrefetched.status === 'ABANDONED') &&
+        !isTerminalLifecycleStatus(effectiveStatus) &&
+        !(normalized.statusText && /\bsuper\s+over\s+in\s+progress\b/i.test(normalized.statusText))
+      ) {
+        effectiveStatus = matchedPrefetched.status as MatchLifecycleStatus;
+      } else if (
+        (matchedPrefetched.status === 'LIVE' || matchedPrefetched.status === 'DELAYED') &&
+        effectiveStatus === 'UPCOMING' &&
+        normalized.innings.length === 0
+      ) {
+        effectiveStatus = matchedPrefetched.status as MatchLifecycleStatus;
+      }
+    }
+    normalized.matchStatus = effectiveStatus;
+    const isTerminal = isTerminalLifecycleStatus(effectiveStatus);
+
+    const parsedStart = parseProviderUtcDate(normalized.scheduledStartAt, normalized.statusText);
+    const parsedEnd = parseProviderUtcDate(normalized.scheduledEndAt);
+    const parsedCompleted =
+      effectiveStatus === 'COMPLETED' || effectiveStatus === 'ABANDONED'
+        ? parseProviderUtcDate(normalized.completedAt) ?? now
+        : null;
+
     const prevFieldSources =
       matchedPrefetched?.fieldSources && typeof matchedPrefetched.fieldSources === 'object'
         ? { ...(matchedPrefetched.fieldSources as Record<string, { provider: string; updatedAt: string }>) }
@@ -1324,7 +1653,7 @@ class CricketIngestionService {
       update: {
         teamA: normalized.teamA,
         teamB: normalized.teamB,
-        status: normalized.matchStatus,
+        status: effectiveStatus,
         source: 'LIVE_API',
         isSimulated: false,
         provider: normalized.provider,
@@ -1338,6 +1667,12 @@ class CricketIngestionService {
           ? { winProbability: normalized.winProbability as unknown as Prisma.InputJsonValue }
           : {}),
         matchType: normalized.matchType,
+        ...(normalized.matchNumberLabel ? { matchNumberLabel: normalized.matchNumberLabel } : {}),
+        ...(normalized.rawProviderState ? { rawProviderState: normalized.rawProviderState } : {}),
+        ...(parsedStart ? { scheduledStartAt: parsedStart } : {}),
+        ...(parsedEnd ? { scheduledEndAt: parsedEnd } : {}),
+        ...(parsedCompleted ? { completedAt: parsedCompleted } : {}),
+        staleStatusWarning: false,
         ...(normalized.seriesName ? { seriesName: normalized.seriesName } : {}),
         ...(normalized.venue ? { venue: normalized.venue } : {}),
         ...(normalized.tossText ? { tossText: normalized.tossText } : {}),
@@ -1349,7 +1684,7 @@ class CricketIngestionService {
         id: internalMatchId,
         teamA: normalized.teamA,
         teamB: normalized.teamB,
-        status: normalized.matchStatus,
+        status: effectiveStatus,
         source: 'LIVE_API',
         isSimulated: false,
         provider: normalized.provider,
@@ -1363,6 +1698,12 @@ class CricketIngestionService {
           ? { winProbability: normalized.winProbability as unknown as Prisma.InputJsonValue }
           : {}),
         matchType: normalized.matchType,
+        matchNumberLabel: normalized.matchNumberLabel ?? null,
+        rawProviderState: normalized.rawProviderState ?? null,
+        scheduledStartAt: parsedStart,
+        scheduledEndAt: parsedEnd,
+        completedAt: parsedCompleted,
+        staleStatusWarning: false,
         seriesName: normalized.seriesName,
         venue: normalized.venue,
         tossText: normalized.tossText ?? null,
@@ -1374,6 +1715,35 @@ class CricketIngestionService {
       },
     });
 
+    // Keep in-memory prefetchedRows synchronized within the batch so bilateral series never collide on the same row
+    if (prefetchedRows) {
+      const updatedEntry = {
+        id: match.id,
+        teamA: match.teamA,
+        teamB: match.teamB,
+        status: match.status,
+        matchType: match.matchType,
+        matchNumberLabel: normalized.matchNumberLabel ?? matchedPrefetched?.matchNumberLabel ?? null,
+        scheduledStartAt: parsedStart ?? matchedPrefetched?.scheduledStartAt ?? null,
+        scheduledEndAt: parsedEnd ?? matchedPrefetched?.scheduledEndAt ?? null,
+        provider: normalized.provider,
+        externalMatchId: canUpdateExternalMatchId
+          ? normalized.externalMatchId
+          : matchedPrefetched?.externalMatchId ?? null,
+        providerIds: mergedProviderIds,
+        currentCycleId: match.currentCycleId,
+        fieldSources: nextFieldSources,
+        playingXi: normalized.playingXi ?? matchedPrefetched?.playingXi ?? null,
+        lastSyncedAt: now,
+      };
+      const existingIdx = prefetchedRows.findIndex((r) => r.id === match.id);
+      if (existingIdx >= 0) {
+        prefetchedRows[existingIdx] = updatedEntry;
+      } else {
+        prefetchedRows.push(updatedEntry);
+      }
+    }
+
     const cycle = await prisma.matchCycle.upsert({
       where: {
         matchId_cycleNumber: {
@@ -1382,15 +1752,16 @@ class CricketIngestionService {
         },
       },
       update: {
-        status: normalized.matchStatus === 'COMPLETED' ? 'COMPLETED' : 'LIVE',
+        status: isTerminal ? 'COMPLETED' : 'LIVE',
         resultText: normalized.statusText,
-        ...(normalized.matchStatus === 'COMPLETED' ? { completedAt: now } : {}),
+        ...(isTerminal ? { completedAt: parsedCompleted ?? now } : {}),
       },
       create: {
         matchId: internalMatchId,
         cycleNumber: 1,
-        status: normalized.matchStatus === 'COMPLETED' ? 'COMPLETED' : 'LIVE',
+        status: isTerminal ? 'COMPLETED' : 'LIVE',
         resultText: normalized.statusText,
+        ...(isTerminal ? { completedAt: parsedCompleted ?? now } : {}),
       },
     });
 
@@ -1675,7 +2046,8 @@ class CricketIngestionService {
       });
     }
 
-    if (activeSnapshot) {
+    const statusChanged = matchedPrefetched?.status !== effectiveStatus;
+    if (activeSnapshot || statusChanged) {
       let pushSnapshot: Record<string, unknown> | null = null;
       if (env.NODE_ENV !== 'test' && wsHub.getClientCount(internalMatchId) > 0) {
         pushSnapshot = (await buildMatchSnapshot(internalMatchId, true, true).catch(() => null)) as
@@ -1686,9 +2058,12 @@ class CricketIngestionService {
         type: 'match_state',
         matchId: internalMatchId,
         cycleId: cycle.id,
-        inningsId: activeSnapshot.inningsNumber.toString(),
-        inningsNumber: activeSnapshot.inningsNumber,
+        inningsId: String(activeSnapshot?.inningsNumber ?? latestInningsNumber),
+        inningsNumber: activeSnapshot?.inningsNumber ?? latestInningsNumber,
+        matchStatus: effectiveStatus,
         resultText: normalized.statusText,
+        scheduledStartAt: parsedStart ? parsedStart.toISOString() : null,
+        staleStatusWarning: false,
         snapshot: pushSnapshot,
       });
     }
@@ -2510,7 +2885,7 @@ class CricketIngestionService {
       try {
         await this.hydrateQuotaStateFromDb();
         const selection = this.selectBestProvider(candidates);
-        const recentThreshold = new Date(Date.now() - 2 * 60_000);
+        const recentThreshold = new Date(Date.now() - 10 * 60_000);
         const [recentCount, liveCount, apishCount, activeLimitedCount] = await Promise.all([
           prisma.match.count({
             where: { source: 'LIVE_API', lastSyncedAt: { gte: recentThreshold } },
@@ -2547,6 +2922,7 @@ class CricketIngestionService {
           selection.selected.name === 'apish' && apishCount === 0;
 
         if (recentCount > 0 && !needsInitialApishSync) {
+          this.lastFullDiscoveryAt = Date.now();
           console.log(
             `[CricketIngestion] Recent sync cached (${liveCount} live via ${selection.selected.name}); waiting for next scheduled poll.`,
           );

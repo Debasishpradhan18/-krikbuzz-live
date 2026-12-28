@@ -37,11 +37,15 @@ function raceTimeout<T>(op: Promise<T>, ms: number, label: string): Promise<T> {
 
 export function invalidateMatchCache(matchId?: string): void {
   matchesListCache = null;
+  lastGoodList = null;
   if (matchId) {
     snapshotCache.delete(`${matchId}:true`);
     snapshotCache.delete(`${matchId}:false`);
+    lastGoodSnapshots.delete(`${matchId}:true`);
+    lastGoodSnapshots.delete(`${matchId}:false`);
   } else {
     snapshotCache.clear();
+    lastGoodSnapshots.clear();
   }
 }
 
@@ -215,6 +219,18 @@ async function computeMatchSnapshot(matchId: string, includeCards = false) {
       isSimulated: match.isSimulated ?? true,
       provider: match.provider ?? null,
       matchType: match.matchType ?? 'T20',
+      matchNumberLabel: (match as any).matchNumberLabel ?? null,
+      rawProviderState: (match as any).rawProviderState ?? null,
+      scheduledStartAt: (match as any).scheduledStartAt
+        ? new Date((match as any).scheduledStartAt).toISOString()
+        : null,
+      scheduledEndAt: (match as any).scheduledEndAt
+        ? new Date((match as any).scheduledEndAt).toISOString()
+        : null,
+      completedAt: (match as any).completedAt
+        ? new Date((match as any).completedAt).toISOString()
+        : null,
+      staleStatusWarning: Boolean((match as any).staleStatusWarning),
       seriesName: match.seriesName ?? null,
       venue: match.venue ?? null,
       tossText: match.tossText ?? null,
@@ -621,6 +637,18 @@ async function computeMatchSnapshot(matchId: string, includeCards = false) {
     isSimulated: match.isSimulated ?? true,
     provider: match.provider ?? null,
     matchType: match.matchType ?? 'T20',
+    matchNumberLabel: (match as any).matchNumberLabel ?? null,
+    rawProviderState: (match as any).rawProviderState ?? null,
+    scheduledStartAt: (match as any).scheduledStartAt
+      ? new Date((match as any).scheduledStartAt).toISOString()
+      : null,
+    scheduledEndAt: (match as any).scheduledEndAt
+      ? new Date((match as any).scheduledEndAt).toISOString()
+      : null,
+    completedAt: (match as any).completedAt
+      ? new Date((match as any).completedAt).toISOString()
+      : null,
+    staleStatusWarning: Boolean((match as any).staleStatusWarning),
     seriesName: match.seriesName ?? null,
     venue: match.venue ?? null,
     tossText: match.tossText ?? null,
@@ -729,6 +757,32 @@ async function computeListMatches() {
     () =>
       prisma.match.findMany({
         orderBy: [{ createdAt: 'asc' }],
+        select: {
+          id: true,
+          teamA: true,
+          teamB: true,
+          status: true,
+          source: true,
+          provider: true,
+          matchType: true,
+          matchNumberLabel: true,
+          rawProviderState: true,
+          scheduledStartAt: true,
+          scheduledEndAt: true,
+          completedAt: true,
+          staleStatusWarning: true,
+          seriesName: true,
+          venue: true,
+          tossText: true,
+          teamALogo: true,
+          teamBLogo: true,
+          fieldSources: true,
+          lastSyncedAt: true,
+          currentCycleId: true,
+          currentInnings: true,
+          currentSequence: true,
+          createdAt: true,
+        },
       }),
     { label: 'listMatchesFind' },
   );
@@ -743,9 +797,23 @@ async function computeListMatches() {
           () =>
             prisma.matchCycle.findMany({
               where: { id: { in: cycleIds } },
-              include: {
+              select: {
+                id: true,
+                cycleNumber: true,
+                resultText: true,
                 innings: {
                   orderBy: { inningsNumber: 'asc' },
+                  select: {
+                    id: true,
+                    inningsNumber: true,
+                    battingTeam: true,
+                    bowlingTeam: true,
+                    totalRuns: true,
+                    totalWickets: true,
+                    legalBalls: true,
+                    target: true,
+                    status: true,
+                  },
                 },
               },
             }),
@@ -755,17 +823,26 @@ async function computeListMatches() {
   const cycleById = new Map(cycles.map((c) => [c.id, c]));
 
   const priority = (m: (typeof matches)[number]): number => {
-    if (m.source === 'LIVE_API' && m.status === 'LIVE') return 0;
+    if (m.source === 'LIVE_API' && (m.status === 'LIVE' || m.status === 'DELAYED')) return 0;
     if (m.id === 'demo' || m.source === 'DEMO') return 1;
-    if (m.source === 'LIVE_API' && m.status === 'UPCOMING') return 2;
+    if (m.source === 'LIVE_API' && (m.status === 'UPCOMING' || m.status === 'POSTPONED')) return 2;
     return 3;
   };
 
   matches.sort((a, b) => {
     const pDiff = priority(a) - priority(b);
     if (pDiff !== 0) return pDiff;
-    const ta = a.lastSyncedAt?.getTime() ?? a.createdAt.getTime();
-    const tb = b.lastSyncedAt?.getTime() ?? b.createdAt.getTime();
+    if (priority(a) === 2) {
+      const sa = (a as any).scheduledStartAt ? new Date((a as any).scheduledStartAt).getTime() : Number.MAX_SAFE_INTEGER;
+      const sb = (b as any).scheduledStartAt ? new Date((b as any).scheduledStartAt).getTime() : Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+    }
+    const ta = (a as any).completedAt
+      ? new Date((a as any).completedAt).getTime()
+      : (a.lastSyncedAt?.getTime() ?? a.createdAt.getTime());
+    const tb = (b as any).completedAt
+      ? new Date((b as any).completedAt).getTime()
+      : (b.lastSyncedAt?.getTime() ?? b.createdAt.getTime());
     return tb - ta;
   });
 
@@ -789,11 +866,16 @@ async function computeListMatches() {
   }
 
   const demoMatch = matches.find((m) => m.id === 'demo' || m.source === 'DEMO');
-  const demoSnapshot = demoMatch ? await buildMatchSnapshot(demoMatch.id, false) : null;
+  const cachedDemo =
+    demoMatch && env.NODE_ENV !== 'test'
+      ? (snapshotCache.get(`${demoMatch.id}:false`)?.data ??
+          lastGoodSnapshots.get(`${demoMatch.id}:false`) ??
+          null)
+      : null;
 
   return matches.map((m) => {
-    if ((m.id === 'demo' || m.source === 'DEMO') && demoSnapshot && demoSnapshot.id === m.id) {
-      return demoSnapshot;
+    if ((m.id === 'demo' || m.source === 'DEMO') && cachedDemo && cachedDemo.id === m.id) {
+      return cachedDemo;
     }
 
     const cycle = m.currentCycleId ? (cycleById.get(m.currentCycleId) ?? null) : null;
@@ -811,14 +893,15 @@ async function computeListMatches() {
           ? Math.min(maxOvers - 1, currentOver + 1)
           : currentOver + 1;
     const isFreshFeed =
-      Boolean(m.lastSyncedAt) && Date.now() - m.lastSyncedAt!.getTime() <= 5 * 60_000;
+      m.source === 'DEMO' ||
+      (Boolean(m.lastSyncedAt) && Date.now() - m.lastSyncedAt!.getTime() <= 5 * 60_000);
     const isEligible =
       m.status === 'LIVE' &&
       activeInnings?.status === 'LIVE' &&
       maxOvers > 0 &&
       nextPredictionOver < maxOvers &&
       isFreshFeed &&
-      liveMatchesWithVerifiedBalls.has(m.id);
+      (m.source === 'DEMO' || liveMatchesWithVerifiedBalls.has(m.id));
 
     return {
       id: m.id,
@@ -826,9 +909,21 @@ async function computeListMatches() {
       teamB: m.teamB,
       status: m.status,
       source: m.source ?? 'LIVE_API',
-      isSimulated: false,
+      isSimulated: m.id === 'demo' || m.source === 'DEMO',
       provider: m.provider ?? null,
       matchType: m.matchType ?? 'T20',
+      matchNumberLabel: (m as any).matchNumberLabel ?? null,
+      rawProviderState: (m as any).rawProviderState ?? null,
+      scheduledStartAt: (m as any).scheduledStartAt
+        ? new Date((m as any).scheduledStartAt).toISOString()
+        : null,
+      scheduledEndAt: (m as any).scheduledEndAt
+        ? new Date((m as any).scheduledEndAt).toISOString()
+        : null,
+      completedAt: (m as any).completedAt
+        ? new Date((m as any).completedAt).toISOString()
+        : null,
+      staleStatusWarning: Boolean((m as any).staleStatusWarning),
       seriesName: m.seriesName ?? null,
       venue: m.venue ?? null,
       tossText: m.tossText ?? null,

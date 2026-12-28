@@ -115,12 +115,30 @@ export const api = {
     return requestJson<{ user: AuthUser }>('/api/auth/me', { token });
   },
 
-  getMatches() {
-    return requestJson<{ matches: MatchSummary[] }>('/api/matches');
+  invalidateMatchCache(matchId?: string) {
+    for (const key of Array.from(recentGetCache.keys())) {
+      if (
+        key.endsWith('/api/matches') ||
+        key.includes('/api/matches?') ||
+        (matchId && key.includes(`/api/matches/${encodeURIComponent(matchId)}`))
+      ) {
+        recentGetCache.delete(key);
+      }
+    }
   },
 
-  getMatch(matchId: string) {
-    return requestJson<{ match: MatchSummary }>(`/api/matches/${encodeURIComponent(matchId)}`);
+  getMatches(force = false) {
+    return requestJson<{ matches: MatchSummary[] }>(
+      '/api/matches',
+      force ? { cacheMs: 0 } : undefined,
+    );
+  },
+
+  getMatch(matchId: string, force = false) {
+    return requestJson<{ match: MatchSummary }>(
+      `/api/matches/${encodeURIComponent(matchId)}`,
+      force ? { cacheMs: 0 } : undefined,
+    );
   },
 
   getMatchInsights(matchId: string) {

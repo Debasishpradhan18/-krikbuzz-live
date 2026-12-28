@@ -6,6 +6,8 @@ import {
   NormalizedBowlerStat,
   NormalizedInningsSnapshot,
   NormalizedLiveMatch,
+  classifyCricketLifecycle,
+  isTerminalLifecycleStatus,
   oversToLegalBalls,
   redactProviderSecrets,
 } from './types.js';
@@ -130,9 +132,14 @@ export class SportmonksProvider implements CricketDataProvider {
     if (raw.visitorteam_id) teamNameById.set(raw.visitorteam_id, teamB);
 
     const statusLower = (raw.status || '').toLowerCase();
-    const isEnded = statusLower === 'finished' || statusLower === 'aban.' || statusLower === 'cancelled';
-
     const runs = Array.isArray(raw.runs) ? [...raw.runs].sort((a, b) => (a.inning ?? 1) - (b.inning ?? 1)) : [];
+    const lifecycle = classifyCricketLifecycle({
+      state: statusLower === 'aban.' ? 'Abandoned' : statusLower === 'finished' ? 'Finished' : raw.status,
+      statusText: raw.note || raw.status,
+      completeFlag: statusLower === 'finished' || statusLower === 'aban.' || statusLower === 'cancelled',
+      hasScores: runs.length > 0,
+    });
+    const isEnded = isTerminalLifecycleStatus(lifecycle.matchStatus);
     const innings: NormalizedInningsSnapshot[] = runs.map((r, idx) => {
       const innNum = r.inning ?? idx + 1;
       const battingTeam = (r.team_id ? teamNameById.get(r.team_id) : undefined) || (idx % 2 === 0 ? teamA : teamB);
@@ -218,7 +225,11 @@ export class SportmonksProvider implements CricketDataProvider {
       seriesName: raw.league?.name?.trim() || null,
       venue: raw.venue?.name?.trim() || null,
       statusText: raw.note?.trim() || raw.status?.trim() || (isEnded ? 'Completed' : 'Live'),
-      matchStatus: isEnded ? 'COMPLETED' : 'LIVE',
+      matchStatus: lifecycle.matchStatus,
+      rawProviderState: raw.status?.trim() || null,
+      completedAt: isEnded ? new Date().toISOString() : null,
+      isActivelyPlaying: lifecycle.isActivelyPlaying,
+      isBreakOrDelayed: lifecycle.isBreakOrDelayed,
       innings,
       balls,
     };

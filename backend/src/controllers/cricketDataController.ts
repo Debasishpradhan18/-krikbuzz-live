@@ -90,11 +90,11 @@ export async function getAdminDashboardController(
       matchSummary.total += cnt;
       if (g.source === 'DEMO') {
         matchSummary.demo += cnt;
-      } else if (g.status === 'LIVE') {
+      } else if (g.status === 'LIVE' || g.status === 'DELAYED') {
         matchSummary.live += cnt;
-      } else if (g.status === 'UPCOMING') {
+      } else if (g.status === 'UPCOMING' || g.status === 'POSTPONED') {
         matchSummary.upcoming += cnt;
-      } else if (g.status === 'COMPLETED') {
+      } else if (g.status === 'COMPLETED' || g.status === 'ABANDONED') {
         matchSummary.completed += cnt;
       }
     }

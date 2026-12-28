@@ -17,6 +17,9 @@ enum MatchStatus {
   UPCOMING
   LIVE
   COMPLETED
+  ABANDONED
+  POSTPONED
+  DELAYED
 }
 
 enum MatchSource {
@@ -106,22 +109,28 @@ model Match {
   isSimulated     Boolean      @default(true)
   provider        String?
   externalMatchId String?      @unique
-  matchType       String       @default("T20")
-  seriesName      String?
-  venue           String?
-  tossText        String?
-  teamALogo       String?
-  teamBLogo       String?
-  providerIds     Json?
-  playingXi       Json?
-  winProbability  Json?
-  fieldSources    Json?
-  lastSyncedAt    DateTime?
-  currentCycleId  String?
-  currentInnings  Int          @default(1)
-  currentSequence Int          @default(0)
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  matchType          String       @default("T20")
+  matchNumberLabel   String?
+  rawProviderState   String?
+  scheduledStartAt   DateTime?
+  scheduledEndAt     DateTime?
+  completedAt        DateTime?
+  staleStatusWarning Boolean      @default(false)
+  seriesName         String?
+  venue              String?
+  tossText           String?
+  teamALogo          String?
+  teamBLogo          String?
+  providerIds        Json?
+  playingXi          Json?
+  winProbability     Json?
+  fieldSources       Json?
+  lastSyncedAt       DateTime?
+  currentCycleId     String?
+  currentInnings     Int          @default(1)
+  currentSequence    Int          @default(0)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
   cycles          MatchCycle[]
   balls           Ball[]
@@ -129,6 +138,7 @@ model Match {
   chatMessages    ChatMessage[]
 
   @@index([source, status])
+  @@index([source, status, scheduledStartAt])
 }
 
 model MatchCycle {

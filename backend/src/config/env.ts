@@ -40,7 +40,7 @@ const envSchema = z.object({
   CRICKET_API_KEY: z.string().optional().default(''),
   APISH_API_KEY: z.string().optional().default(''),
   APISH_POLL_INTERVAL_MS: z.coerce.number().int().min(15000).max(300000).default(60000),
-  APISH_MONTHLY_CREDIT_LIMIT: z.coerce.number().int().min(10).max(1000000).default(900),
+  APISH_MONTHLY_CREDIT_LIMIT: z.coerce.number().int().min(10).max(1000000).default(990),
   SPORTMONKS_API_TOKEN: z.string().optional().default(''),
   CRICKET_POLL_INTERVAL_MS: z.coerce.number().int().min(15000).max(300000).default(45000),
   CRICKET_DAILY_HIT_LIMIT: z.coerce.number().int().min(10).max(1000000).default(90),

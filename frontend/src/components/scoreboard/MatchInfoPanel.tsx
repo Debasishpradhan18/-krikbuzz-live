@@ -4,20 +4,36 @@ import React from 'react';
 import { Calendar, CheckCircle2, Info, MapPin, ShieldCheck } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { formatRelativeAge } from '@/lib/cricketUi';
+import {
+  formatLifecycleStatusText,
+  formatRelativeAge,
+  formatUtcToIst,
+} from '@/lib/cricketUi';
 import { MatchSummary } from '@/types';
 
 export function MatchInfoPanel({ match }: { match: MatchSummary }) {
   const isDemo = match.source === 'DEMO' || match.isSimulated;
   const rows = [
     { label: 'Match', value: `${match.teamA} vs ${match.teamB}` },
+    ...(match.matchNumberLabel ? [{ label: 'Fixture', value: match.matchNumberLabel }] : []),
     { label: 'Series', value: match.seriesName || (isDemo ? 'Competition Evaluation Simulator' : 'International / Domestic Fixture') },
     { label: 'Format', value: (match.matchType ?? 'T20').toUpperCase() },
-    { label: 'Status', value: match.resultText || match.status },
+    { label: 'Status', value: formatLifecycleStatusText(match) },
+    ...(match.scheduledStartAt
+      ? [{ label: 'Scheduled Start (IST)', value: formatUtcToIst(match.scheduledStartAt, { includeYear: true }) }]
+      : []),
+    ...(match.completedAt
+      ? [{ label: 'Completed At (IST)', value: formatUtcToIst(match.completedAt, { includeYear: true }) }]
+      : []),
     { label: 'Toss', value: match.tossText || 'Not reported by upstream feed' },
     { label: 'Venue', value: match.venue || 'Confirmed at venue' },
     { label: 'Feed Mode', value: isDemo ? 'Isolated Simulator Sandbox' : `Verified Live Provider (${match.provider ?? 'Synced'})` },
-    { label: 'Last Synced', value: match.lastSyncedAt ? `${formatRelativeAge(match.lastSyncedAt)} (${new Date(match.lastSyncedAt).toLocaleTimeString()})` : 'Active stream' },
+    {
+      label: 'Last Synced (IST)',
+      value: match.lastSyncedAt
+        ? `${formatRelativeAge(match.lastSyncedAt)} (${formatUtcToIst(match.lastSyncedAt)})`
+        : 'Active stream',
+    },
   ];
 
   return (
@@ -38,7 +54,7 @@ export function MatchInfoPanel({ match }: { match: MatchSummary }) {
               >
                 <dt className="font-medium text-kb-muted flex items-center gap-1.5">
                   {r.label === 'Venue' && <MapPin className="h-3.5 w-3.5" />}
-                  {r.label === 'Last Synced' && <Calendar className="h-3.5 w-3.5" />}
+                  {r.label.startsWith('Last Synced') && <Calendar className="h-3.5 w-3.5" />}
                   {r.label}
                 </dt>
                 <dd className="font-semibold text-kb-text text-left sm:text-right">{r.value}</dd>

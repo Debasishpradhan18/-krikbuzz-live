@@ -1,17 +1,32 @@
 import { env } from '../../config/env.js';
+import { parseProviderUtcDate, toUtcIsoString } from '../../utils/dateTime.js';
 import {
   CricketDataProvider,
   FetchMatchesOptions,
+  MatchLifecycleStatus,
   NormalizedBatterStat,
   NormalizedBowlerStat,
   NormalizedInningsSnapshot,
   NormalizedLiveMatch,
+  classifyCricketLifecycle,
+  isTerminalLifecycleStatus,
   oversToLegalBalls,
   redactProviderSecrets,
   canonicalPlayerName,
   canonicalPlayerKey,
   sanitizeNonNeg,
 } from './types.js';
+
+function extractMatchNumberLabel(name?: string | null): string | null {
+  if (!name) return null;
+  const m = name.match(/,\s*([^,]+)$/);
+  if (!m?.[1]) return null;
+  const tail = m[1].trim();
+  if (/\b(?:T20I?|ODI|Test|Match|Final|Semi|Quarter|Qualifier|Eliminator)\b/i.test(tail)) {
+    return tail;
+  }
+  return null;
+}
 
 interface CricApiScoreItem {
   r?: number;
@@ -212,7 +227,6 @@ export class CricketDataOrgProvider implements CricketDataProvider {
 
     const teamA = raw.teams?.[0]?.trim() || 'Team A';
     const teamB = raw.teams?.[1]?.trim() || 'Team B';
-    const statusLower = (raw.status || '').toLowerCase();
     const scores = Array.isArray(raw.score) ? raw.score : [];
     const mt = normalizeMatchType(raw.matchType);
     const chaseReached =
@@ -221,21 +235,17 @@ export class CricketDataOrgProvider implements CricketDataProvider {
       scores[0]?.r !== undefined &&
       scores[1]?.r !== undefined &&
       Number(scores[1].r) >= Number(scores[0].r) + 1;
-    const isEnded =
-      Boolean(raw.matchEnded) ||
-      chaseReached ||
-      /\bwon by\b|\bmatch tied\b|\bno result\b|\babandoned\b/i.test(raw.status || '');
-    const isUpcoming =
-      !isEnded &&
-      scores.length === 0 &&
-      (raw.matchStarted === false ||
-        statusLower.includes('match not started') ||
-        statusLower.includes('match starts at'));
-    const matchStatus: 'UPCOMING' | 'LIVE' | 'COMPLETED' = isEnded
-      ? 'COMPLETED'
-      : isUpcoming
-        ? 'UPCOMING'
-        : 'LIVE';
+    const lifecycle = classifyCricketLifecycle({
+      state: raw.matchEnded ? 'Complete' : raw.matchStarted === false ? 'Upcoming' : null,
+      statusText: raw.status,
+      completeFlag: Boolean(raw.matchEnded),
+      hasScores: scores.length > 0 || Boolean(raw.matchStarted),
+      chaseWon: chaseReached,
+    });
+    const matchStatus: MatchLifecycleStatus = lifecycle.matchStatus;
+    const isEnded = isTerminalLifecycleStatus(matchStatus);
+    const isUpcoming = matchStatus === 'UPCOMING';
+    const scheduledStartAt = toUtcIsoString(parseProviderUtcDate(raw.dateTimeGMT, raw.status));
 
     const priorBattingTeams: string[] = [];
     const innings: NormalizedInningsSnapshot[] = scores.map((s, idx) => {
@@ -318,10 +328,16 @@ export class CricketDataOrgProvider implements CricketDataProvider {
       teamA,
       teamB,
       matchType: normalizeMatchType(raw.matchType),
+      matchNumberLabel: extractMatchNumberLabel(raw.name),
+      rawProviderState: raw.matchEnded ? 'Complete' : raw.matchStarted ? 'Live' : 'Upcoming',
+      scheduledStartAt,
+      completedAt: isEnded ? new Date().toISOString() : null,
       seriesName: null,
       venue: raw.venue?.trim() || null,
       statusText: raw.status?.trim() || (isEnded ? 'Completed' : isUpcoming ? 'Upcoming' : 'Live'),
       matchStatus,
+      isActivelyPlaying: lifecycle.isActivelyPlaying,
+      isBreakOrDelayed: lifecycle.isBreakOrDelayed,
       hasScorecard: Boolean(raw.fantasyEnabled),
       bbbEnabled: Boolean(raw.bbbEnabled),
       innings,
@@ -410,21 +426,16 @@ export class CricketDataOrgProvider implements CricketDataProvider {
     const parsed1 = parseCricScoreText(item.t1s);
     const parsed2 = parseCricScoreText(item.t2s);
 
-    const isEnded =
-      msLower === 'result' ||
-      /\bwon by\b|\bmatch tied\b|\bno result\b|\babandoned\b/i.test(statusText);
-    const isUpcoming =
-      !isEnded &&
-      !parsed1 &&
-      !parsed2 &&
-      (msLower === 'fixture' ||
-        statusLower.includes('match not started') ||
-        statusLower.includes('match starts at'));
-    const matchStatus: 'UPCOMING' | 'LIVE' | 'COMPLETED' = isEnded
-      ? 'COMPLETED'
-      : isUpcoming
-        ? 'UPCOMING'
-        : 'LIVE';
+    const lifecycle = classifyCricketLifecycle({
+      state: msLower === 'result' ? 'Result' : msLower === 'fixture' ? 'Fixture' : msLower || null,
+      statusText,
+      completeFlag: msLower === 'result',
+      hasScores: Boolean(parsed1 || parsed2),
+    });
+    const matchStatus: MatchLifecycleStatus = lifecycle.matchStatus;
+    const isEnded = isTerminalLifecycleStatus(matchStatus);
+    const isUpcoming = matchStatus === 'UPCOMING';
+    const scheduledStartAt = toUtcIsoString(parseProviderUtcDate(item.dateTimeGMT, statusText));
 
     if (
       teamA.toLowerCase() === 'tbc' &&
@@ -472,10 +483,15 @@ export class CricketDataOrgProvider implements CricketDataProvider {
       teamA,
       teamB,
       matchType: normalizeMatchType(item.matchType),
+      rawProviderState: item.ms?.trim() || null,
+      scheduledStartAt,
+      completedAt: isEnded ? new Date().toISOString() : null,
       seriesName: item.series?.trim() || null,
       venue: null,
       statusText: statusText || (isEnded ? 'Completed' : isUpcoming ? 'Upcoming' : 'Live'),
       matchStatus,
+      isActivelyPlaying: lifecycle.isActivelyPlaying,
+      isBreakOrDelayed: lifecycle.isBreakOrDelayed,
       hasScorecard: false,
       bbbEnabled: false,
       innings,

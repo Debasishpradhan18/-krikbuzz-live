@@ -444,6 +444,14 @@ export interface AdminDashboardPayload {
   };
 }
 
+export type MatchLifecycleStatus =
+  | 'UPCOMING'
+  | 'LIVE'
+  | 'COMPLETED'
+  | 'ABANDONED'
+  | 'POSTPONED'
+  | 'DELAYED';
+
 export interface MatchSummary {
   id: string;
   teamA: string;
@@ -453,6 +461,12 @@ export interface MatchSummary {
   isSimulated?: boolean;
   provider?: string | null;
   matchType?: string;
+  matchNumberLabel?: string | null;
+  rawProviderState?: string | null;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
+  completedAt?: string | null;
+  staleStatusWarning?: boolean;
   seriesName?: string | null;
   venue?: string | null;
   tossText?: string | null;

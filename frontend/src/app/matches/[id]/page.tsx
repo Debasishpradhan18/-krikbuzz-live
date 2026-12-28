@@ -119,10 +119,13 @@ function MatchCentreContent() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const fetchSnapshot = useCallback(async () => {
+  const fetchSnapshot = useCallback(async (forceRefresh = false) => {
     try {
+      if (forceRefresh) {
+        api.invalidateMatchCache(matchId);
+      }
       const [matchRes, lbRes, chatRes] = await Promise.all([
-        api.getMatch(matchId),
+        api.getMatch(matchId, forceRefresh),
         api.getLeaderboard(matchId),
         api.getChatHistory(matchId, 50),
       ]);
@@ -271,9 +274,13 @@ function MatchCentreContent() {
   const handleMatchState = useCallback(
     (payload: {
       snapshot?: MatchSummary | null;
+      matchStatus?: string | null;
+      scheduledStartAt?: string | null;
+      staleStatusWarning?: boolean | null;
       resultText?: string | null;
       inningsSummary?: { inningsNumber: number; highlights: string[] } | null;
     }) => {
+      api.invalidateMatchCache(matchId);
       if (payload.snapshot) {
         setMatch(payload.snapshot);
         setBalls(payload.snapshot.recentBalls ?? []);
@@ -281,27 +288,34 @@ function MatchCentreContent() {
           new CustomEvent('krikbuzz:match-pulse', { detail: { match: payload.snapshot } }),
         );
       } else {
-        if (payload.inningsSummary) {
-          setMatch((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  inningsSummary: payload.inningsSummary,
-                  resultText: payload.resultText ?? prev.resultText,
-                }
-              : prev,
+        setMatch((prev) => {
+          if (!prev) return prev;
+          const next = {
+            ...prev,
+            status: payload.matchStatus ?? prev.status,
+            scheduledStartAt: payload.scheduledStartAt ?? prev.scheduledStartAt,
+            staleStatusWarning:
+              payload.staleStatusWarning !== undefined && payload.staleStatusWarning !== null
+                ? payload.staleStatusWarning
+                : prev.staleStatusWarning,
+            inningsSummary: payload.inningsSummary ?? prev.inningsSummary,
+            resultText: payload.resultText ?? prev.resultText,
+          };
+          window.dispatchEvent(
+            new CustomEvent('krikbuzz:match-pulse', { detail: { match: next } }),
           );
-        }
-        void fetchSnapshot();
+          return next;
+        });
+        void fetchSnapshot(true);
       }
       void fetchInsights();
     },
-    [fetchSnapshot, fetchInsights],
+    [fetchSnapshot, fetchInsights, matchId],
   );
 
   useEffect(() => {
     const onOnlineResync = () => {
-      void fetchSnapshot();
+      void fetchSnapshot(true);
       void fetchInsights();
     };
     window.addEventListener('krikbuzz:online-resync', onOnlineResync);
@@ -317,14 +331,16 @@ function MatchCentreContent() {
     onLeaderboard: handleLeaderboard,
     onChat: handleChat,
     onMatchState: handleMatchState,
-    onResyncSnapshot: fetchSnapshot,
+    onResyncSnapshot: () => void fetchSnapshot(true),
   });
 
   useEffect(() => {
-    if (!match || match.source !== 'LIVE_API' || match.status !== 'LIVE') return;
+    if (!match || match.source !== 'LIVE_API') return;
+    if (match.status === 'COMPLETED' || match.status === 'ABANDONED') return;
+    const pollIntervalMs = match.status === 'LIVE' || match.status === 'DELAYED' ? 15_000 : 45_000;
     const pollId = setInterval(() => {
-      void fetchSnapshot();
-    }, 15_000);
+      void fetchSnapshot(true);
+    }, pollIntervalMs);
     return () => clearInterval(pollId);
   }, [match?.source, match?.status, fetchSnapshot]);
 

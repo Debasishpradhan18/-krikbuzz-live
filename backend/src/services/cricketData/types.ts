@@ -123,6 +123,14 @@ export interface NormalizedBallEvent {
   commentaryText?: string;
 }
 
+export type MatchLifecycleStatus =
+  | 'UPCOMING'
+  | 'LIVE'
+  | 'COMPLETED'
+  | 'ABANDONED'
+  | 'POSTPONED'
+  | 'DELAYED';
+
 export interface NormalizedLiveMatch {
   externalMatchId: string;
   provider: 'cricketdata' | 'apish' | 'sportmonks';
@@ -133,10 +141,15 @@ export interface NormalizedLiveMatch {
   teamBLogo?: string | null;
   tossText?: string | null;
   matchType: string;
+  matchNumberLabel?: string | null;
+  rawProviderState?: string | null;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
+  completedAt?: string | null;
   seriesName: string | null;
   venue: string | null;
   statusText: string;
-  matchStatus: 'UPCOMING' | 'LIVE' | 'COMPLETED';
+  matchStatus: MatchLifecycleStatus;
   isActivelyPlaying?: boolean;
   isBreakOrDelayed?: boolean;
   detailLevel?: 'list' | 'quick' | 'full';
@@ -157,6 +170,139 @@ export interface NormalizedLiveMatch {
     creditsRemaining?: number;
     creditsTotalLimit?: number;
     todaySpend?: number;
+  };
+}
+
+export function isTerminalLifecycleStatus(status: string): boolean {
+  return status === 'COMPLETED' || status === 'ABANDONED' || status === 'POSTPONED';
+}
+
+export function classifyCricketLifecycle(params: {
+  state?: string | null;
+  statusText?: string | null;
+  completeFlag?: boolean;
+  hasScores: boolean;
+  chaseWon?: boolean;
+  secondInningsExhausted?: boolean;
+}): {
+  matchStatus: MatchLifecycleStatus;
+  isActivelyPlaying: boolean;
+  isBreakOrDelayed: boolean;
+} {
+  const stateLower = (params.state ?? '').trim().toLowerCase();
+  const statusLower = (params.statusText ?? '').trim().toLowerCase();
+  const combined = `${stateLower} ${statusLower}`.trim();
+
+  // 1. Postponed / Rescheduled
+  if (/\bpostponed\b|\brescheduled\b|\bdeferred\b/i.test(combined)) {
+    return { matchStatus: 'POSTPONED', isActivelyPlaying: false, isBreakOrDelayed: true };
+  }
+
+  // 2. Abandoned / Called off / Cancelled / No result
+  if (
+    stateLower === 'abandon' ||
+    stateLower === 'abandoned' ||
+    /\babandon(?:ed)?\b|\bcalled\s+off\b|\bcancel(?:led|ed)\b|\bwashed\s+out\b|\bno\s+result\b/i.test(
+      combined,
+    )
+  ) {
+    return { matchStatus: 'ABANDONED', isActivelyPlaying: false, isBreakOrDelayed: false };
+  }
+
+  const isSuperOverInProgress = /\bsuper\s+over\s+in\s+progress\b/i.test(combined);
+  const isBreakOrPausedState =
+    isSuperOverInProgress ||
+    stateLower.includes('innings break') ||
+    statusLower.includes('innings break') ||
+    stateLower.includes('in progress') ||
+    stateLower.includes('stumps') ||
+    statusLower.includes('stumps') ||
+    stateLower.includes('lunch') ||
+    stateLower.includes('tea') ||
+    stateLower.includes('rain') ||
+    stateLower.includes('delay');
+
+  // 3. Completed (must check Super Over guard first so "Match tied - Super over in progress" stays LIVE)
+  if (
+    !isSuperOverInProgress &&
+    (stateLower === 'complete' ||
+      stateLower === 'completed' ||
+      stateLower === 'result' ||
+      stateLower === 'finished' ||
+      Boolean(params.chaseWon) ||
+      Boolean(params.secondInningsExhausted) ||
+      /\bwon\s+by\b|\bmatch\s+tied\b|\bmatch\s+drawn\b|\bmatch\s+ended\b|\bdrawn\b/i.test(
+        statusLower,
+      ) ||
+      (Boolean(params.completeFlag) && !isBreakOrPausedState))
+  ) {
+    return { matchStatus: 'COMPLETED', isActivelyPlaying: false, isBreakOrDelayed: false };
+  }
+
+  // 4. Delayed / Rain stoppage / Bad light / Wet outfield (but not actively playing reduced-overs game)
+  const isExplicitDelay =
+    stateLower.includes('delay') ||
+    stateLower.includes('rain') ||
+    /\bstart\s+delayed\b|\bmatch\s+delayed\b|\brain\s+delay|\bdelayed\s+due\s+to\b|\bplay\s+(?:stopped|suspended)\b|\bwet\s+outfield\b|\bbad\s+light\b|\bdamp\s+pitch\b|\binspection\s+at\b|\bdelayed\b/i.test(
+      statusLower,
+    );
+  const hasReducedOversActiveCue =
+    /\bopt\s+to\b|\bbat\b|\btrail\s+by\b|\blead\s+by\b|\bneed\s+\d+\b|\bin\s+progress\b/i.test(
+      combined,
+    );
+
+  if (isExplicitDelay && !hasReducedOversActiveCue) {
+    return { matchStatus: 'DELAYED', isActivelyPlaying: false, isBreakOrDelayed: true };
+  }
+
+  // 5. Scheduled / Upcoming (only when zero innings scores recorded and not live/delayed)
+  const isExplicitLive =
+    isSuperOverInProgress ||
+    stateLower.includes('in progress') ||
+    stateLower === 'live' ||
+    stateLower.includes('stumps') ||
+    stateLower.includes('break') ||
+    stateLower.includes('lunch') ||
+    stateLower.includes('tea') ||
+    stateLower.includes('toss') ||
+    statusLower.includes('need ') ||
+    statusLower.includes('trail by') ||
+    statusLower.includes('lead by') ||
+    statusLower.includes('stumps') ||
+    statusLower.includes('opt to');
+
+  if (
+    !params.hasScores &&
+    !isExplicitLive &&
+    (stateLower === 'preview' ||
+      stateLower === 'upcoming' ||
+      stateLower === 'scheduled' ||
+      stateLower === 'fixture' ||
+      /\bmatch\s+(?:not\s+started|starts?\s+at)\b|\bupcoming\b|\bscheduled\b/i.test(statusLower))
+  ) {
+    return { matchStatus: 'UPCOMING', isActivelyPlaying: false, isBreakOrDelayed: false };
+  }
+
+  if (!params.hasScores && !isExplicitLive) {
+    return { matchStatus: 'UPCOMING', isActivelyPlaying: false, isBreakOrDelayed: false };
+  }
+
+  // 6. Active Live (or break like Stumps/Tea/Lunch/Innings Break)
+  const isPausedBreak =
+    stateLower.includes('stumps') ||
+    statusLower.includes('stumps') ||
+    stateLower.includes('innings break') ||
+    statusLower.includes('innings break') ||
+    stateLower.includes('lunch') ||
+    statusLower.includes('lunch break') ||
+    stateLower.includes('tea') ||
+    statusLower.includes('tea break') ||
+    isExplicitDelay;
+
+  return {
+    matchStatus: 'LIVE',
+    isActivelyPlaying: !isPausedBreak,
+    isBreakOrDelayed: isPausedBreak,
   };
 }
 

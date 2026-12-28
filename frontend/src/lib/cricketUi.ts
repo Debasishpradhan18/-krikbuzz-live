@@ -129,8 +129,104 @@ export function getTeamScoreLine(match: MatchSummary, teamName: string): {
   return null;
 }
 
+export function isLiveOrDelayedStatus(status?: string | null): boolean {
+  return status === 'LIVE' || status === 'DELAYED';
+}
+
+export function isScheduledStatus(status?: string | null): boolean {
+  return status === 'UPCOMING' || status === 'POSTPONED';
+}
+
+export function isTerminalStatus(status?: string | null): boolean {
+  return status === 'COMPLETED' || status === 'ABANDONED';
+}
+
+export function formatUtcToIst(
+  iso?: string | null,
+  options: { includeDate?: boolean; includeYear?: boolean; includeSeconds?: boolean } = {},
+): string {
+  if (!iso) return 'Not available';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Not available';
+
+  const fmt = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: options.includeDate === false ? undefined : '2-digit',
+    month: options.includeDate === false ? undefined : 'short',
+    year: options.includeYear ? 'numeric' : undefined,
+    hour: 'numeric',
+    minute: '2-digit',
+    second: options.includeSeconds ? '2-digit' : undefined,
+    hour12: true,
+  });
+
+  return `${fmt.format(date).replace(/\b(am|pm)\b/gi, (m) => m.toUpperCase())} IST`;
+}
+
+export function formatLifecycleStatusText(match: MatchSummary): string {
+  const isDemo = match.source === 'DEMO' || match.isSimulated;
+  if (isDemo) {
+    return match.resultText || 'Continuous T20 simulator active';
+  }
+
+  const rawResult = match.resultText?.trim() || '';
+  const hasRawGmtSchedule =
+    /\b(?:starts\s+at|match\s+starts\s+at)\b.*\b(?:gmt|utc)\b/i.test(rawResult);
+
+  if (match.status === 'ABANDONED') {
+    return rawResult || 'Match abandoned';
+  }
+  if (match.status === 'POSTPONED') {
+    return rawResult || 'Match postponed';
+  }
+  if (match.status === 'COMPLETED') {
+    return rawResult && !hasRawGmtSchedule ? rawResult : 'Match completed';
+  }
+  if (match.status === 'DELAYED') {
+    if (rawResult && !hasRawGmtSchedule) {
+      return rawResult;
+    }
+    return match.scheduledStartAt
+      ? `Play delayed (scheduled ${formatUtcToIst(match.scheduledStartAt)})`
+      : 'Play delayed — awaiting provider update';
+  }
+  if (match.status === 'UPCOMING') {
+    if (match.scheduledStartAt) {
+      const ist = formatUtcToIst(match.scheduledStartAt);
+      return match.staleStatusWarning
+        ? `Scheduled ${ist} — awaiting official status update`
+        : `Starts ${ist}`;
+    }
+    if (rawResult && !hasRawGmtSchedule) {
+      return rawResult;
+    }
+    return match.staleStatusWarning
+      ? 'Start time passed — awaiting official update'
+      : 'Fixture scheduled';
+  }
+
+  if (rawResult && !hasRawGmtSchedule) {
+    return rawResult;
+  }
+  if (match.score.target && match.score.target > match.score.runs) {
+    return `${match.battingTeam} need ${match.score.target - match.score.runs} runs${
+      match.remainingBalls ? ` from ${match.remainingBalls} balls` : ''
+    }`;
+  }
+  return `${match.battingTeam} at the crease`;
+}
+
 export function getDataFreshnessState(match: MatchSummary, nowMs: number = Date.now()): {
-  label: 'Live' | 'Updating' | 'Delayed' | 'Completed' | 'Scheduled' | 'Demo Live' | 'Data unavailable';
+  label:
+    | 'Live'
+    | 'Updating'
+    | 'Delayed'
+    | 'Completed'
+    | 'Abandoned'
+    | 'Postponed'
+    | 'Scheduled'
+    | 'Demo Live'
+    | 'Data unavailable';
   tone: 'live' | 'green' | 'warning' | 'muted' | 'cyan';
   detail: string;
 } {
@@ -141,18 +237,58 @@ export function getDataFreshnessState(match: MatchSummary, nowMs: number = Date.
       detail: 'Isolated competition simulator active',
     };
   }
+  if (match.status === 'ABANDONED') {
+    return {
+      label: 'Abandoned',
+      tone: 'muted',
+      detail: match.lastSyncedAt
+        ? `Verified ${formatUtcToIst(match.lastSyncedAt, { includeDate: false })}`
+        : 'Match abandoned',
+    };
+  }
+  if (match.status === 'POSTPONED') {
+    return {
+      label: 'Postponed',
+      tone: 'warning',
+      detail: match.scheduledStartAt
+        ? `Revised ${formatUtcToIst(match.scheduledStartAt)}`
+        : 'Fixture postponed',
+    };
+  }
   if (match.status === 'COMPLETED') {
     return {
       label: 'Completed',
       tone: 'muted',
-      detail: match.lastSyncedAt ? `Verified ${formatRelativeAge(match.lastSyncedAt, nowMs)}` : 'Final result stored',
+      detail: match.completedAt
+        ? formatUtcToIst(match.completedAt)
+        : match.lastSyncedAt
+          ? `Verified ${formatRelativeAge(match.lastSyncedAt, nowMs)}`
+          : 'Final result stored',
     };
   }
   if (match.status === 'UPCOMING') {
+    if (match.staleStatusWarning) {
+      return {
+        label: 'Delayed',
+        tone: 'warning',
+        detail: 'Start time passed · Awaiting update',
+      };
+    }
     return {
       label: 'Scheduled',
       tone: 'cyan',
-      detail: 'Match has not started',
+      detail: match.scheduledStartAt
+        ? formatUtcToIst(match.scheduledStartAt)
+        : 'Match has not started',
+    };
+  }
+  if (match.status === 'DELAYED') {
+    return {
+      label: 'Delayed',
+      tone: 'warning',
+      detail: match.lastSyncedAt
+        ? `Checked ${formatRelativeAge(match.lastSyncedAt, nowMs)}`
+        : 'Play delayed',
     };
   }
   if (!match.lastSyncedAt) {
@@ -163,6 +299,13 @@ export function getDataFreshnessState(match: MatchSummary, nowMs: number = Date.
     };
   }
   const ageSec = Math.max(0, Math.floor((nowMs - new Date(match.lastSyncedAt).getTime()) / 1000));
+  if (match.staleStatusWarning || ageSec > 120) {
+    return {
+      label: 'Delayed',
+      tone: 'warning',
+      detail: `Last updated ${formatRelativeAge(match.lastSyncedAt, nowMs)}`,
+    };
+  }
   if (ageSec <= 25) {
     return {
       label: 'Live',
@@ -170,16 +313,9 @@ export function getDataFreshnessState(match: MatchSummary, nowMs: number = Date.
       detail: `Updated ${ageSec}s ago`,
     };
   }
-  if (ageSec <= 120) {
-    return {
-      label: 'Updating',
-      tone: 'green',
-      detail: `Synced ${ageSec}s ago`,
-    };
-  }
   return {
-    label: 'Delayed',
-    tone: 'warning',
-    detail: `Last updated ${formatRelativeAge(match.lastSyncedAt, nowMs)}`,
+    label: 'Updating',
+    tone: 'green',
+    detail: `Synced ${ageSec}s ago`,
   };
 }

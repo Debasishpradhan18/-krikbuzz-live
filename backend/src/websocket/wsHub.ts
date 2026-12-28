@@ -51,7 +51,10 @@ export type WsOutboundEvent =
       cycleId: string;
       inningsId: string;
       inningsNumber: number;
+      matchStatus?: string;
       resultText: string | null;
+      scheduledStartAt?: string | null;
+      staleStatusWarning?: boolean;
       inningsSummary?: {
         inningsNumber: number;
         highlights: string[];

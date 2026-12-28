@@ -4,7 +4,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, FlaskConical } from 'lucide-react';
 import { TeamBadge } from '@/components/TeamBadge';
-import { getTeamMeta, getTeamScoreLine } from '@/lib/cricketUi';
+import {
+  formatLifecycleStatusText,
+  getTeamMeta,
+  getTeamScoreLine,
+  isLiveOrDelayedStatus,
+  isScheduledStatus,
+} from '@/lib/cricketUi';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
 import { MatchSummary } from '@/types';
@@ -63,8 +69,8 @@ export function LiveMatchCarousel({
   const ordered = useMemo(() => {
     const rank = (m: MatchSummary) => {
       if (m.source === 'DEMO') return 3;
-      if (m.status === 'LIVE') return 0;
-      if (m.status === 'UPCOMING') return 1;
+      if (isLiveOrDelayedStatus(m.status)) return 0;
+      if (isScheduledStatus(m.status)) return 1;
       return 2;
     };
     return [...matches].sort((a, b) => rank(a) - rank(b));
@@ -102,13 +108,9 @@ export function LiveMatchCarousel({
               const scoreA = getTeamScoreLine(m, m.teamA);
               const scoreB = getTeamScoreLine(m, m.teamB);
 
-              const chaseSummary =
-                m.resultText ||
-                (m.score.target && m.score.target > m.score.runs && m.status === 'LIVE'
-                  ? `${m.battingTeam} need ${m.score.target - m.score.runs}${m.remainingBalls ? ` off ${m.remainingBalls}b` : ''}`
-                  : isDemo
-                    ? 'Isolated Demo Sandbox'
-                    : m.venue || 'Match Centre');
+              const chaseSummary = isDemo
+                ? 'Isolated Demo Sandbox'
+                : formatLifecycleStatusText(m);
 
               return (
                 <Link
@@ -125,6 +127,7 @@ export function LiveMatchCarousel({
                   <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span className="truncate font-medium text-kb-muted">
                       {(m.matchType ?? 'T20').toUpperCase()}
+                      {m.matchNumberLabel ? ` • ${m.matchNumberLabel}` : ''}
                       {m.seriesName ? ` • ${m.seriesName}` : isDemo ? ' • Demo Match' : ''}
                     </span>
                     <span
@@ -134,9 +137,11 @@ export function LiveMatchCarousel({
                           ? 'bg-kb-warning/15 text-kb-warning'
                           : isLive
                             ? 'bg-kb-live/15 text-kb-live'
-                            : m.status === 'UPCOMING'
-                              ? 'bg-kb-cyan/15 text-kb-cyan'
-                              : 'bg-kb-elevated text-kb-muted',
+                            : m.status === 'DELAYED' || m.status === 'POSTPONED' || m.staleStatusWarning
+                              ? 'bg-kb-warning/15 text-kb-warning'
+                              : m.status === 'UPCOMING'
+                                ? 'bg-kb-cyan/15 text-kb-cyan'
+                                : 'bg-kb-elevated text-kb-muted',
                       )}
                     >
                       {isDemo ? (
