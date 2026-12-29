@@ -136,7 +136,17 @@ interface ApishMatchDetailResponse {
   complete?: boolean;
   state?: string;
   status?: string;
-  result?: string | null;
+  result?:
+    | string
+    | {
+        type?: string;
+        winning_team?: string;
+        winning_team_id?: number;
+        margin?: number;
+        by_runs?: boolean;
+        by_innings?: boolean;
+      }
+    | null;
   series_name?: string;
   toss?: {
     winner_id?: number;
@@ -299,6 +309,10 @@ interface ApishCommentaryResponse {
   }>;
 }
 
+function safeTrim(val: unknown): string {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
 function formatVenue(venue?: { ground?: string; city?: string; country?: string }): string | null {
   if (!venue) return null;
   const parts = [venue.ground, venue.city, venue.country]
@@ -319,11 +333,14 @@ function isLimitedOversFormat(matchType: string): boolean {
 }
 
 function buildTossText(detail: ApishMatchDetailResponse): string | null {
-  if (detail.toss_text && detail.toss_text.trim()) {
-    return detail.toss_text.trim();
+  const tossStr = safeTrim(detail.toss_text);
+  if (tossStr) {
+    return tossStr;
   }
-  if (detail.toss?.winner_name && detail.toss?.decision) {
-    return `${detail.toss.winner_name} won the toss and elected to ${detail.toss.decision}`;
+  const winner = safeTrim(detail.toss?.winner_name);
+  const decision = safeTrim(detail.toss?.decision);
+  if (winner && decision) {
+    return `${winner} won the toss and elected to ${decision}`;
   }
   return null;
 }
@@ -855,7 +872,7 @@ export class ApishCricketProvider implements CricketDataProvider {
 
   async fetchMatchDetail(
     externalMatchId: string,
-    options?: { includeSquads?: boolean },
+    options?: { includeSquads?: boolean; includeCommentary?: boolean },
   ): Promise<{
     match: NormalizedLiveMatch | null;
     hitsConsumed: number;
@@ -863,11 +880,14 @@ export class ApishCricketProvider implements CricketDataProvider {
     hitsLimit?: number;
   }> {
     const cleanId = encodeURIComponent(externalMatchId);
+    const includeCommentary = options?.includeCommentary !== false;
 
     const [matchRes, scorecardRes, commentaryRes, squadsRes] = await Promise.allSettled([
       this.requestJson<ApishMatchDetailResponse>(`/cricbuzz/v1/match?match_id=${cleanId}`),
       this.requestJson<ApishScorecardResponse>(`/cricbuzz/v1/scorecard?match_id=${cleanId}`),
-      this.requestJson<ApishCommentaryResponse>(`/cricbuzz/v1/commentary?match_id=${cleanId}`),
+      includeCommentary
+        ? this.requestJson<ApishCommentaryResponse>(`/cricbuzz/v1/commentary?match_id=${cleanId}`)
+        : Promise.resolve(null),
       options?.includeSquads
         ? this.requestJson<ApishSquadsResponse>(`/cricbuzz/v1/squads?match_id=${cleanId}`)
         : Promise.resolve(null),
@@ -876,7 +896,9 @@ export class ApishCricketProvider implements CricketDataProvider {
     let hitsConsumed = 0;
     if (matchRes.status === 'fulfilled') hitsConsumed += 1;
     if (scorecardRes.status === 'fulfilled') hitsConsumed += 1;
-    if (commentaryRes.status === 'fulfilled') hitsConsumed += 1;
+    if (includeCommentary && commentaryRes.status === 'fulfilled' && commentaryRes.value) {
+      hitsConsumed += 1;
+    }
     if (options?.includeSquads && squadsRes.status === 'fulfilled' && squadsRes.value) {
       hitsConsumed += 1;
     }
@@ -913,10 +935,16 @@ export class ApishCricketProvider implements CricketDataProvider {
     commentary: ApishCommentaryResponse | null,
     squads: ApishSquadsResponse | null,
   ): NormalizedLiveMatch {
-    const teamA = detail.team1?.name?.trim() || detail.team1?.short_name?.trim() || 'Team A';
-    const teamB = detail.team2?.name?.trim() || detail.team2?.short_name?.trim() || 'Team B';
+    const teamA = safeTrim(detail.team1?.name) || safeTrim(detail.team1?.short_name) || 'Team A';
+    const teamB = safeTrim(detail.team2?.name) || safeTrim(detail.team2?.short_name) || 'Team B';
     const matchType = String(detail.format || detail.match_type || 'MATCH').toUpperCase();
-    const statusText = detail.result?.trim() || detail.status?.trim() || detail.state?.trim() || 'Scheduled';
+    const rawResultStr = safeTrim(detail.result);
+    const statusText =
+      safeTrim(detail.status) ||
+      rawResultStr ||
+      safeTrim(scorecard?.status) ||
+      safeTrim(detail.state) ||
+      'Scheduled';
 
     const mini = detail.mini_score ?? null;
     const strikerExtId = mini?.striker?.id ?? null;
@@ -1347,6 +1375,9 @@ export class ApishCricketProvider implements CricketDataProvider {
 
     const scheduledStartAt = toUtcIsoString(parseProviderUtcDate(detail.start_time, statusText));
     const scheduledEndAt = toUtcIsoString(parseProviderUtcDate(detail.end_time));
+    const effectiveWinProbability = isTerminalLifecycleStatus(finalMatchStatus)
+      ? null
+      : winProbability;
 
     return {
       externalMatchId: String(detail.match_id),
@@ -1358,15 +1389,15 @@ export class ApishCricketProvider implements CricketDataProvider {
       teamBLogo: detail.team2?.image || null,
       tossText: buildTossText(detail),
       matchType,
-      matchNumberLabel: detail.description?.trim() || null,
-      rawProviderState: detail.state?.trim() || null,
+      matchNumberLabel: safeTrim(detail.description) || null,
+      rawProviderState: safeTrim(detail.state) || null,
       scheduledStartAt,
       scheduledEndAt,
       completedAt:
         finalMatchStatus === 'COMPLETED' || finalMatchStatus === 'ABANDONED'
           ? scheduledEndAt || new Date().toISOString()
           : null,
-      seriesName: detail.series_name?.trim() || null,
+      seriesName: safeTrim(detail.series_name) || null,
       venue: formatVenue(detail.venue),
       statusText,
       matchStatus: finalMatchStatus,
@@ -1377,7 +1408,7 @@ export class ApishCricketProvider implements CricketDataProvider {
       bbbEnabled: balls.length > 0,
       otherBowlerName: otherBowlerName || null,
       playingXi,
-      winProbability,
+      winProbability: effectiveWinProbability,
       fetchedAt: new Date().toISOString(),
       innings: inningsSnapshots,
       balls,

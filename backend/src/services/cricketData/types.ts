@@ -350,7 +350,7 @@ export interface CricketDataProvider {
   }>;
   fetchMatchDetail(
     externalMatchId: string,
-    options?: { includeSquads?: boolean },
+    options?: { includeSquads?: boolean; includeCommentary?: boolean },
   ): Promise<{
     match: NormalizedLiveMatch | null;
     hitsConsumed: number;

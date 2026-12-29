@@ -582,4 +582,69 @@ describe('M6 — AI Commentary & Grounded Ask the Match', () => {
     expect(highlights?.[0]).toContain('6/0');
     expect((state.innings.get(innings.id) as any).aiSummary).toEqual(highlights);
   });
+
+  it('answers completed matches without player rows honestly instead of claiming zero runs or wickets yet', async () => {
+    state.matches.set('live_apish_151668', {
+      id: 'live_apish_151668',
+      teamA: 'India',
+      teamB: 'Sri Lanka',
+      status: 'COMPLETED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      currentInnings: 2,
+      currentSequence: 0,
+      currentCycleId: 'cyc_ind_sl_test',
+      lastSyncedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.cycles.set('cyc_ind_sl_test', {
+      id: 'cyc_ind_sl_test',
+      matchId: 'live_apish_151668',
+      cycleNumber: 1,
+      status: 'COMPLETED',
+      resultText: 'India won by 17 runs',
+    });
+    state.innings.set('inn_ind_1', {
+      id: 'inn_ind_1',
+      matchCycleId: 'cyc_ind_sl_test',
+      inningsNumber: 1,
+      battingTeam: 'India',
+      bowlingTeam: 'Sri Lanka',
+      totalRuns: 259,
+      totalWickets: 6,
+      legalBalls: 120,
+      target: null,
+      status: 'COMPLETED',
+    });
+    state.innings.set('inn_sl_2', {
+      id: 'inn_sl_2',
+      matchCycleId: 'cyc_ind_sl_test',
+      inningsNumber: 2,
+      battingTeam: 'Sri Lanka',
+      bowlingTeam: 'India',
+      totalRuns: 242,
+      totalWickets: 10,
+      legalBalls: 118,
+      target: 260,
+      status: 'COMPLETED',
+    });
+
+    const app = createApp();
+
+    mockGenerateText.mockRejectedValue(new Error('offline'));
+    const perfRes = await request(app)
+      .post('/api/matches/live_apish_151668/ask')
+      .send({ question: 'Who is performing best?' });
+    expect(perfRes.status).toBe(200);
+    expect(perfRes.body.answer).toContain('259/6');
+    expect(perfRes.body.answer).toContain('India won by 17 runs');
+    expect(perfRes.body.answer).not.toMatch(/No batter runs recorded yet/i);
+    expect(perfRes.body.answer).not.toMatch(/No wickets taken yet/i);
+
+    const insightsRes = await request(app).get('/api/matches/live_apish_151668/insights');
+    expect(insightsRes.status).toBe(200);
+    expect(insightsRes.body.insights.topBatterInsight).not.toMatch(/No batter has scored runs/i);
+    expect(insightsRes.body.insights.topBowlerInsight).not.toMatch(/No bowling figures recorded/i);
+  });
 });

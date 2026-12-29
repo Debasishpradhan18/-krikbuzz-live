@@ -29,6 +29,12 @@ import { BrandLogo } from '@/components/BrandLogo';
 import { TeamBadge } from '@/components/TeamBadge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  formatLifecycleStatusText,
+  getTeamScoreLine,
+  matchesSearchQuery,
+  scoreMatchSearch,
+} from '@/lib/cricketUi';
 import { cn, formatTime } from '@/lib/utils';
 import { useAuth } from '@/providers/AuthProvider';
 import { useTheme } from '@/providers/ThemeProvider';
@@ -68,6 +74,11 @@ export function Navbar({ wsStatus }: NavbarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [matchesIndex, setMatchesIndex] = useState<MatchSummary[]>([]);
+  const [remoteSearchResults, setRemoteSearchResults] = useState<MatchSummary[] | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const lastFetchedAtRef = useRef(0);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -103,30 +114,60 @@ export function Navbar({ wsStatus }: NavbarProps) {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  const loadMatchesIndex = React.useCallback(async (force = false) => {
+    setSearchLoading(true);
+    setSearchError(null);
+    try {
+      const res = await api.getMatches(force);
+      lastFetchedAtRef.current = Date.now();
+      setMatchesIndex(res.matches);
+      const initialAlerts: NotificationItem[] = res.matches
+        .filter((m) => (m.status === 'LIVE' || m.status === 'DELAYED') && m.source !== 'DEMO')
+        .slice(0, 3)
+        .map((m) => ({
+          id: `init_${m.id}`,
+          title: `${m.teamA} vs ${m.teamB}`,
+          detail: m.resultText || `${m.battingTeam} ${m.score.runs}/${m.score.wickets} (${m.score.overs})`,
+          time: m.lastSyncedAt ? formatTime(m.lastSyncedAt) : 'Live',
+          matchId: m.id,
+        }));
+      setNotifications((prev) => (prev.length > 0 ? prev : initialAlerts));
+    } catch {
+      setSearchError('Unable to load matches right now.');
+    } finally {
+      setSearchLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
-    let active = true;
-    api
-      .getMatches()
-      .then((res) => {
-        if (!active) return;
-        setMatchesIndex(res.matches);
-        const initialAlerts: NotificationItem[] = res.matches
-          .filter((m) => m.status === 'LIVE' && m.source !== 'DEMO')
-          .slice(0, 3)
-          .map((m) => ({
-            id: `init_${m.id}`,
-            title: `${m.teamA} vs ${m.teamB}`,
-            detail: m.resultText || `${m.battingTeam} ${m.score.runs}/${m.score.wickets} (${m.score.overs})`,
-            time: m.lastSyncedAt ? formatTime(m.lastSyncedAt) : 'Live',
-            matchId: m.id,
-          }));
-        setNotifications((prev) => (prev.length > 0 ? prev : initialAlerts));
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
+    void loadMatchesIndex(false);
+  }, [pathname, loadMatchesIndex]);
+
+  useEffect(() => {
+    const onMatchesLoaded = (ev: Event) => {
+      const custom = ev as CustomEvent<{ matches: MatchSummary[] }>;
+      if (Array.isArray(custom.detail?.matches) && custom.detail.matches.length > 0) {
+        lastFetchedAtRef.current = Date.now();
+        setMatchesIndex(custom.detail.matches);
+        setSearchError(null);
+      }
     };
-  }, [pathname]);
+    const onPulse = (ev: Event) => {
+      const custom = ev as CustomEvent<{ match: MatchSummary }>;
+      if (!custom.detail?.match) return;
+      const updated = custom.detail.match;
+      setMatchesIndex((prev) => {
+        const exists = prev.some((m) => m.id === updated.id);
+        return exists ? prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)) : prev;
+      });
+    };
+    window.addEventListener('krikbuzz:matches-loaded', onMatchesLoaded);
+    window.addEventListener('krikbuzz:match-pulse', onPulse);
+    return () => {
+      window.removeEventListener('krikbuzz:matches-loaded', onMatchesLoaded);
+      window.removeEventListener('krikbuzz:match-pulse', onPulse);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -168,22 +209,77 @@ export function Navbar({ wsStatus }: NavbarProps) {
   }, []);
 
   useEffect(() => {
-    if (searchOpen) {
-      setTimeout(() => searchInputRef.current?.focus(), 40);
+    if (!searchOpen) return;
+    setTimeout(() => searchInputRef.current?.focus(), 40);
+    const stale = Date.now() - lastFetchedAtRef.current > 30_000;
+    if (matchesIndex.length === 0 || Boolean(searchError) || stale) {
+      void loadMatchesIndex(matchesIndex.length === 0 || Boolean(searchError));
     }
-  }, [searchOpen]);
+  }, [searchOpen, matchesIndex.length, searchError, loadMatchesIndex]);
+
+  useEffect(() => {
+    if (!searchOpen) {
+      setRemoteSearchResults(null);
+      return;
+    }
+    const q = searchQuery.trim();
+    if (!q) {
+      setRemoteSearchResults(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setSearchLoading(true);
+      api
+        .searchMatches(q, { limit: 15, signal: controller.signal })
+        .then((res) => {
+          setRemoteSearchResults(res.matches);
+          setSearchError(null);
+        })
+        .catch((err) => {
+          if (err && typeof err === 'object' && 'name' in err && err.name === 'AbortError') return;
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSearchLoading(false);
+          }
+        });
+    }, 220);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchOpen, searchQuery]);
 
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return matchesIndex.slice(0, 6);
-    return matchesIndex
-      .filter((m) =>
-        `${m.teamA} ${m.teamB} ${m.seriesName ?? ''} ${m.venue ?? ''} ${m.matchType ?? ''}`
-          .toLowerCase()
-          .includes(q),
-      )
-      .slice(0, 8);
-  }, [matchesIndex, searchQuery]);
+    const q = searchQuery.trim();
+    if (!q) {
+      return [...matchesIndex]
+        .sort((a, b) => scoreMatchSearch(b, '') - scoreMatchSearch(a, ''))
+        .slice(0, 8);
+    }
+
+    const localHits = matchesIndex
+      .filter((m) => matchesSearchQuery(m, q))
+      .sort((a, b) => scoreMatchSearch(b, q) - scoreMatchSearch(a, q));
+
+    if (!remoteSearchResults) {
+      return localHits.slice(0, 15);
+    }
+
+    const merged = new Map<string, MatchSummary>();
+    for (const m of remoteSearchResults) merged.set(m.id, m);
+    for (const m of localHits) {
+      if (!merged.has(m.id)) merged.set(m.id, m);
+    }
+    return Array.from(merged.values()).slice(0, 15);
+  }, [matchesIndex, remoteSearchResults, searchQuery]);
+
+  useEffect(() => {
+    setActiveResultIdx(0);
+  }, [searchQuery, searchResults.length, searchOpen]);
 
   const isActiveHref = (href: string) => {
     if (href === '/') return pathname === '/';
@@ -602,12 +698,52 @@ export function Navbar({ wsStatus }: NavbarProps) {
               <Search className="h-4 w-4 text-kb-muted shrink-0" />
               <input
                 ref={searchInputRef}
-                type="text"
+                type="search"
+                spellCheck={false}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search teams, series, venues, or formats..."
-                className="h-11 w-full bg-transparent text-sm text-kb-text placeholder:text-kb-muted focus:outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown' && searchResults.length > 0) {
+                    e.preventDefault();
+                    setActiveResultIdx((prev) => (prev + 1) % searchResults.length);
+                  } else if (e.key === 'ArrowUp' && searchResults.length > 0) {
+                    e.preventDefault();
+                    setActiveResultIdx((prev) => (prev - 1 + searchResults.length) % searchResults.length);
+                  } else if (e.key === 'Enter' && searchResults.length > 0) {
+                    e.preventDefault();
+                    const picked = searchResults[activeResultIdx] ?? searchResults[0];
+                    setSearchOpen(false);
+                    setSearchQuery('');
+                    router.push(`/matches/${encodeURIComponent(picked.id)}`);
+                  }
+                }}
+                placeholder="Search teams (e.g. IND vs SL, SL vs IND, BBL), series, or venue..."
+                aria-label="Search cricket matches"
+                aria-autocomplete="list"
+                className="h-11 w-full bg-transparent text-sm text-kb-text placeholder:text-kb-muted focus:outline-none [&::-webkit-search-cancel-button]:hidden"
               />
+              {searchLoading && (
+                <span className="text-[11px] font-medium text-kb-cyan shrink-0">Syncing…</span>
+              )}
+              {searchQuery && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[11px] font-medium text-kb-muted hover:bg-kb-elevated hover:text-kb-text"
+                    aria-label="Clear search query"
+                  >
+                    Clear
+                  </button>
+                  <span className="h-4 w-px bg-kb-border" aria-hidden="true" />
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setSearchOpen(false)}
@@ -618,51 +754,108 @@ export function Navbar({ wsStatus }: NavbarProps) {
               </button>
             </div>
 
-            <div className="mt-2.5 max-h-80 overflow-y-auto space-y-1 kb-scroll-thin">
-              {searchResults.length === 0 ? (
+            <div role="listbox" aria-label="Search results" className="mt-2.5 max-h-80 overflow-y-auto space-y-1 kb-scroll-thin">
+              {searchLoading && searchResults.length === 0 ? (
                 <p className="py-8 text-center text-xs text-kb-muted">
-                  No matches match &ldquo;{searchQuery}&rdquo;.
+                  Searching matches across database...
                 </p>
-              ) : (
-                searchResults.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setSearchOpen(false);
-                      setSearchQuery('');
-                      router.push(`/matches/${encodeURIComponent(m.id)}`);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-transparent px-3 py-2.5 text-left hover:border-kb-border hover:bg-kb-card"
+              ) : searchError && searchResults.length === 0 ? (
+                <div className="py-8 text-center space-y-2">
+                  <p className="text-xs text-kb-live">{searchError}</p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void loadMatchesIndex(true)}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <TeamBadge name={m.teamA} logoUrl={m.teamALogo} size="sm" />
-                      <TeamBadge name={m.teamB} logoUrl={m.teamBLogo} size="sm" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-kb-text truncate">
-                          {m.teamA} vs {m.teamB}
-                        </p>
-                        <p className="text-[11px] text-kb-muted truncate">
-                          {m.seriesName || (m.source === 'DEMO' ? 'Demo Sandbox' : 'Live Coverage')}
-                          {m.venue ? ` • ${m.venue}` : ''}
-                        </p>
-                      </div>
-                    </div>
-                    <Badge
-                      variant={
-                        m.source === 'DEMO'
-                          ? 'warning'
-                          : m.status === 'LIVE'
-                            ? 'live'
-                            : m.status === 'UPCOMING'
-                              ? 'info'
-                              : 'muted'
-                      }
+                    Retry
+                  </Button>
+                </div>
+              ) : searchResults.length === 0 ? (
+                <div className="py-7 px-3 text-center space-y-2.5">
+                  <p className="text-xs text-kb-muted">
+                    No matches match &ldquo;{searchQuery}&rdquo;.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {['IND vs SL', 'SL vs IND', 'Ashes', 'BBL', 'T20', 'Demo'].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery(sample);
+                          searchInputRef.current?.focus();
+                        }}
+                        className="rounded-full border border-kb-border bg-kb-card px-2.5 py-1 text-[11px] font-medium text-kb-cyan hover:border-kb-cyan/60 hover:bg-kb-elevated"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                searchResults.map((m, idx) => {
+                  const scoreA = getTeamScoreLine(m, m.teamA);
+                  const scoreB = getTeamScoreLine(m, m.teamB);
+                  const scoreText =
+                    scoreA || scoreB
+                      ? `${scoreA ? `${scoreA.runs}/${scoreA.wickets}` : '--'} vs ${scoreB ? `${scoreB.runs}/${scoreB.wickets}` : '--'}`
+                      : formatLifecycleStatusText(m);
+                  const isActive = idx === activeResultIdx;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      onMouseEnter={() => setActiveResultIdx(idx)}
+                      onClick={() => {
+                        setSearchOpen(false);
+                        setSearchQuery('');
+                        router.push(`/matches/${encodeURIComponent(m.id)}`);
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors',
+                        isActive
+                          ? 'border-kb-cyan/60 bg-kb-elevated'
+                          : 'border-transparent hover:border-kb-border hover:bg-kb-card',
+                      )}
                     >
-                      {m.source === 'DEMO' ? 'DEMO' : m.status}
-                    </Badge>
-                  </button>
-                ))
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <TeamBadge name={m.teamA} logoUrl={m.teamALogo} size="sm" />
+                        <TeamBadge name={m.teamB} logoUrl={m.teamBLogo} size="sm" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-kb-text truncate">
+                            {m.teamA} vs {m.teamB}
+                            {m.matchNumberLabel ? (
+                              <span className="ml-1.5 text-[10px] font-normal text-kb-muted">
+                                • {m.matchNumberLabel}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-[11px] text-kb-muted truncate">
+                            {scoreText}
+                            {m.seriesName ? ` • ${m.seriesName}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <Badge
+                        variant={
+                          m.source === 'DEMO'
+                            ? 'warning'
+                            : m.status === 'LIVE'
+                              ? 'live'
+                              : m.status === 'DELAYED' || m.status === 'POSTPONED'
+                                ? 'warning'
+                                : m.status === 'UPCOMING'
+                                  ? 'info'
+                                  : 'muted'
+                        }
+                        className="shrink-0"
+                      >
+                        {m.source === 'DEMO' ? 'DEMO' : m.status}
+                      </Badge>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

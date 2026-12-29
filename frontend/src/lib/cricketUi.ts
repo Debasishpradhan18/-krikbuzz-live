@@ -319,3 +319,289 @@ export function getDataFreshnessState(match: MatchSummary, nowMs: number = Date.
     detail: `Synced ${ageSec}s ago`,
   };
 }
+
+const TEAM_SEARCH_ALIASES: Record<string, string[]> = {
+  india: ['ind', 'team india', 'bcci'],
+  'india women': ['indw', 'ind w', 'india w'],
+  'sri lanka': ['sl', 'srilanka', 'slc'],
+  'sri lanka women': ['slw', 'sl w', 'sri lanka w'],
+  australia: ['aus', 'aussies'],
+  'australia women': ['ausw', 'aus w'],
+  'new zealand': ['nz', 'newzealand', 'blackcaps', 'black caps'],
+  'new zealand women': ['nzw', 'nz w', 'white ferns'],
+  england: ['eng'],
+  'england women': ['engw', 'eng w'],
+  'south africa': ['sa', 'rsa', 'southafrica', 'proteas'],
+  'south africa women': ['saw', 'rsaw', 'sa w'],
+  pakistan: ['pak'],
+  'pakistan women': ['pakw', 'pak w'],
+  bangladesh: ['ban', 'bdesh', 'tigers'],
+  'bangladesh women': ['banw', 'ban w'],
+  'west indies': ['wi', 'windies', 'westindies'],
+  'west indies women': ['wiw', 'wi w'],
+  afghanistan: ['afg'],
+  ireland: ['ire'],
+  'ireland women': ['irew', 'ire w'],
+  zimbabwe: ['zim'],
+  netherlands: ['ned', 'holland'],
+  scotland: ['sco'],
+  nepal: ['nep'],
+  uae: ['united arab emirates'],
+  'united arab emirates': ['uae'],
+  usa: ['united states'],
+  'united states': ['usa'],
+  'indonesia women': ['idn', 'idnw', 'idn w'],
+  'philippines women': ['phl', 'phlw', 'phl w', 'phi'],
+  thailand: ['tha'],
+  'thailand women': ['thaw', 'tha w'],
+  uzbekistan: ['uzb'],
+  'sydney sixers': ['six', 'sixers'],
+  'sydney thunder': ['thu', 'thunder'],
+  'brisbane heat': ['hea', 'heat'],
+  'melbourne stars': ['sta', 'stars'],
+  'melbourne renegades': ['ren', 'renegades'],
+  'perth scorchers': ['sco', 'scorchers'],
+  'adelaide strikers': ['str', 'strikers'],
+  'hobart hurricanes': ['hur', 'hurricanes'],
+  'mumbai indians': ['mi'],
+  'chennai super kings': ['csk'],
+  'royal challengers bengaluru': ['rcb', 'bangalore'],
+  'kolkata knight riders': ['kkr'],
+  'sunrisers hyderabad': ['srh'],
+  'rajasthan royals': ['rr'],
+  'delhi capitals': ['dc'],
+  'gujarat titans': ['gt'],
+  'lucknow super giants': ['lsg'],
+  'punjab kings': ['pbks', 'kxip'],
+  jharkhand: ['jha'],
+  hyderabad: ['hyd'],
+  knights: ['kni'],
+  titans: ['tit'],
+  boland: ['bol'],
+  'western province': ['wp'],
+  dolphins: ['dol'],
+  'north west': ['nw'],
+  'north west - eastvaal renault dragons': ['nw', 'north west', 'dragons'],
+};
+
+const CLIENT_ALIAS_HINTS = new Map<string, string[]>();
+for (const [canonical, aliases] of Object.entries(TEAM_SEARCH_ALIASES)) {
+  for (const a of aliases) {
+    const key = a.toLowerCase();
+    const list = CLIENT_ALIAS_HINTS.get(key) ?? [];
+    list.push(canonical);
+    CLIENT_ALIAS_HINTS.set(key, list);
+  }
+}
+
+function normalizeClientSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’.,/\\_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeSearchTokens(rawQuery: string): string[] {
+  const normalized = normalizeClientSearchText(rawQuery);
+  if (!normalized) return [];
+  const rawTokens = normalized.split(' ').filter(Boolean);
+  const withoutVersus = rawTokens.filter((t) => t !== 'vs' && t !== 'v' && t !== 'versus');
+  return withoutVersus.length > 0 ? withoutVersus : rawTokens;
+}
+
+function splitSearchSides(rawQuery: string): {
+  tokens: string[];
+  leftSideTokens: string[] | null;
+  rightSideTokens: string[] | null;
+} {
+  const rawLower = rawQuery.toLowerCase().trim();
+  const tokens = normalizeSearchTokens(rawQuery);
+  if (!rawLower) return { tokens: [], leftSideTokens: null, rightSideTokens: null };
+
+  const sepMatch = rawLower.match(
+    /^(.+?)\s+(?:vs\.?|versus|v\.?|[-–—/])\s+(.+)$|^(?!t20\b|u19\b)([a-z0-9\s]+?)[-–—/]([a-z0-9\s]+?)$/i,
+  );
+  if (sepMatch) {
+    const lTokens = normalizeSearchTokens(sepMatch[1] ?? sepMatch[3] ?? '');
+    const rTokens = normalizeSearchTokens(sepMatch[2] ?? sepMatch[4] ?? '');
+    if (lTokens.length > 0 && rTokens.length > 0) {
+      return { tokens, leftSideTokens: lTokens, rightSideTokens: rTokens };
+    }
+  }
+  return { tokens, leftSideTokens: null, rightSideTokens: null };
+}
+
+function editDistanceBounded(a: string, b: string, maxDist = 2): number {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  const dp: number[][] = Array.from({ length: la + 1 }, () =>
+    new Array<number>(lb + 1).fill(0),
+  );
+  for (let i = 0; i <= la; i += 1) dp[i][0] = i;
+  for (let j = 0; j <= lb; j += 1) dp[0][j] = j;
+
+  for (let i = 1; i <= la; i += 1) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= lb; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return dp[la][lb];
+}
+
+function indexClientTeam(teamName: string) {
+  const norm = normalizeClientSearchText(teamName);
+  const words = norm.split(' ').filter((w) => w && !/^(team|xi|cricket|club)$/i.test(w));
+  const codes = new Set<string>([
+    getTeamMeta(teamName).code.toLowerCase(),
+    ...(TEAM_SEARCH_ALIASES[norm] ?? []).map((a) => normalizeClientSearchText(a)),
+  ]);
+  const isWomenTeam = words.includes('women') || words.includes('w');
+  if (words.length >= 2) {
+    codes.add(words.map((w) => w[0]).join(''));
+    const nonWomen = words.filter((w) => w !== 'women' && w !== 'w');
+    if (isWomenTeam) {
+      if (nonWomen.length >= 2) codes.add(`${nonWomen.map((w) => w[0]).join('')}w`);
+      else if (nonWomen.length === 1) codes.add(`${nonWomen[0].slice(0, 3)}w`);
+    } else if (nonWomen.length >= 2) {
+      codes.add(nonWomen.map((w) => w[0]).join(''));
+    } else if (nonWomen.length === 1) {
+      codes.add(nonWomen[0].slice(0, 3));
+    }
+  } else if (words.length === 1 && words[0].length >= 2) {
+    codes.add(words[0].slice(0, 3));
+    codes.add(words[0].slice(0, 2));
+  }
+  return {
+    norm,
+    compact: norm.replace(/\s+/g, ''),
+    words,
+    codes: Array.from(codes).filter(Boolean),
+  };
+}
+
+function scoreClientTeamToken(tok: string, team: ReturnType<typeof indexClientTeam>): number {
+  if (team.norm === tok || team.codes.includes(tok)) return 120;
+  const hints = CLIENT_ALIAS_HINTS.get(tok) ?? [];
+  let hintScore = 0;
+  for (const h of hints) {
+    if (team.norm === h) return 120;
+    if (team.norm.includes(h)) hintScore = Math.max(hintScore, 82);
+  }
+  if (hintScore > 0) return hintScore;
+  if (team.words.some((w) => w === tok)) return 90;
+  if (tok.length >= 3 && (team.norm.startsWith(tok) || team.words.some((w) => w.startsWith(tok)))) {
+    return 65;
+  }
+  if (tok.length >= 3 && (team.norm.includes(tok) || team.compact.includes(tok))) return 45;
+
+  const maxEdits = tok.length >= 7 ? 2 : tok.length >= 4 ? 1 : 0;
+  if (maxEdits > 0) {
+    for (const cand of [team.compact, ...team.words.filter((w) => w.length >= 4)]) {
+      const dist = editDistanceBounded(tok, cand, maxEdits);
+      if (dist <= maxEdits) return dist === 1 ? 28 : 18;
+    }
+  }
+  return 0;
+}
+
+function scoreClientMetaToken(tok: string, metaWords: string[], metaJoined: string, metaCompact: string): number {
+  if (metaWords.includes(tok)) return 45;
+  if (tok.length >= 2 && metaWords.some((w) => w.startsWith(tok))) return 32;
+  if (tok.length >= 3 && (metaJoined.includes(tok) || metaCompact.includes(tok))) return 22;
+  const maxEdits = tok.length >= 7 ? 2 : tok.length >= 4 ? 1 : 0;
+  if (maxEdits > 0) {
+    for (const w of metaWords) {
+      if (w.length < 4) continue;
+      const dist = editDistanceBounded(tok, w, maxEdits);
+      if (dist <= maxEdits) return dist === 1 ? 14 : 9;
+    }
+  }
+  return 0;
+}
+
+export function scoreMatchSearch(match: MatchSummary, rawQuery: string): number {
+  const { tokens, leftSideTokens, rightSideTokens } = splitSearchSides(rawQuery);
+  if (tokens.length === 0) return 1;
+
+  const teamAIdx = indexClientTeam(match.teamA);
+  const teamBIdx = indexClientTeam(match.teamB);
+  const metaJoined = normalizeClientSearchText(
+    [
+      match.seriesName ?? '',
+      match.venue ?? '',
+      match.matchType ?? '',
+      (match.matchType ?? '').toUpperCase() === 'T20' ? 't20i' : '',
+      match.matchNumberLabel ?? '',
+      match.status,
+      match.resultText ?? '',
+      match.source === 'DEMO' || match.isSimulated ? 'demo sandbox simulator' : '',
+    ].join(' '),
+  );
+  const metaCompact = metaJoined.replace(/\s+/g, '');
+  const metaWords = metaJoined.split(' ').filter(Boolean);
+
+  let fixturePairBonus = 0;
+  if (leftSideTokens && rightSideTokens) {
+    const scoreSide = (sideTokens: string[], t: ReturnType<typeof indexClientTeam>): number => {
+      let sideScore = 0;
+      let matched = 0;
+      for (const st of sideTokens) {
+        const s = scoreClientTeamToken(st, t);
+        if (s > 0) {
+          sideScore += s;
+          matched += 1;
+        } else if (scoreClientMetaToken(st, metaWords, metaJoined, metaCompact) === 0) {
+          return 0;
+        }
+      }
+      return matched > 0 ? sideScore / matched : 0;
+    };
+
+    const directA = scoreSide(leftSideTokens, teamAIdx);
+    const directB = scoreSide(rightSideTokens, teamBIdx);
+    const revA = scoreSide(rightSideTokens, teamAIdx);
+    const revB = scoreSide(leftSideTokens, teamBIdx);
+    const bestPair = Math.max(
+      directA > 0 && directB > 0 ? directA + directB : 0,
+      revA > 0 && revB > 0 ? revA + revB : 0,
+    );
+    if (bestPair === 0) return 0;
+    fixturePairBonus = 150 + Math.round(bestPair);
+  }
+
+  let totalScore = fixturePairBonus;
+  for (const tok of tokens) {
+    const best = Math.max(
+      scoreClientTeamToken(tok, teamAIdx),
+      scoreClientTeamToken(tok, teamBIdx),
+      scoreClientMetaToken(tok, metaWords, metaJoined, metaCompact),
+    );
+    if (best === 0) return 0;
+    totalScore += best;
+  }
+
+  if (match.source !== 'DEMO' && !match.isSimulated) {
+    if (match.status === 'LIVE' || match.status === 'DELAYED') totalScore += 12;
+    else if (match.status === 'UPCOMING' || match.status === 'POSTPONED') totalScore += 8;
+    else totalScore += 5;
+  }
+  return totalScore;
+}
+
+export function matchesSearchQuery(match: MatchSummary, rawQuery: string): boolean {
+  return scoreMatchSearch(match, rawQuery) > 0;
+}

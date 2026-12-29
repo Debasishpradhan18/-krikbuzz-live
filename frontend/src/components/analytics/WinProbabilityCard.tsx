@@ -8,10 +8,11 @@ import { getTeamMeta } from '@/lib/cricketUi';
 import { MatchSummary } from '@/types';
 
 export function WinProbabilityCard({ match }: { match: MatchSummary }) {
+  const isActivePlay = match.status === 'LIVE' || match.status === 'DELAYED';
   const est = match.analytics?.winProbabilityEstimate;
   const prov = match.winProbability;
 
-  const isAvailable = Boolean(est?.available || prov);
+  const isAvailable = isActivePlay && Boolean(est?.available || prov);
   const team1Name = est?.team1Name || prov?.team1Name || match.teamA;
   const team2Name = est?.team2Name || prov?.team2Name || match.teamB;
   const team1Pct = est?.available ? Number(est.team1Percent ?? 50) : Number(prov?.team1Percent ?? 50);
@@ -40,7 +41,12 @@ export function WinProbabilityCard({ match }: { match: MatchSummary }) {
       <CardContent className="space-y-3">
         {!isAvailable ? (
           <div className="rounded-lg border border-dashed border-kb-border bg-kb-surface p-3 text-xs text-kb-muted">
-            {est?.reason || 'Win probability estimate opens after at least 2 overs of verified live data.'}
+            {match.status === 'COMPLETED' || match.status === 'ABANDONED'
+              ? match.resultText
+                ? `Match concluded: ${match.resultText}`
+                : 'Match has concluded.'
+              : est?.reason ||
+                'Win probability estimate opens after at least 2 overs of verified live data.'}
           </div>
         ) : (
           <>

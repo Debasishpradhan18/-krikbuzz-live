@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Activity, Filter, FlaskConical, RefreshCw, Search, Trophy } from 'lucide-react';
+import { Activity, Filter, FlaskConical, RefreshCw, Search, Trophy, X } from 'lucide-react';
 import { LiveMatchCarousel } from '@/components/LiveMatchCarousel';
 import { MatchCard } from '@/components/MatchCard';
 import { Navbar } from '@/components/Navbar';
@@ -18,6 +18,8 @@ import {
   isLiveOrDelayedStatus,
   isScheduledStatus,
   isTerminalStatus,
+  matchesSearchQuery,
+  scoreMatchSearch,
 } from '@/lib/cricketUi';
 import { cn } from '@/lib/utils';
 import { api } from '@/services/api';
@@ -59,6 +61,36 @@ export function MatchListExplorer({
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ExplorerTabFilter>(defaultFilter);
   const [query, setQuery] = useState('');
+  const [remoteSearchMatches, setRemoteSearchMatches] = useState<MatchSummary[] | null>(null);
+  const [searchingDb, setSearchingDb] = useState(false);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setRemoteSearchMatches(null);
+      setSearchingDb(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setSearchingDb(true);
+      api
+        .searchMatches(q, { limit: 40, signal: controller.signal })
+        .then((res) => {
+          setRemoteSearchMatches(res.matches.filter((m) => m.source !== 'DEMO' && !m.isSimulated));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!controller.signal.aborted) setSearchingDb(false);
+        });
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
 
   const loadData = async (force = false) => {
     try {
@@ -72,6 +104,9 @@ export function MatchListExplorer({
       setMatches(mRes.matches);
       if (cRes) setStatusInfo(cRes);
       setError(null);
+      window.dispatchEvent(
+        new CustomEvent('krikbuzz:matches-loaded', { detail: { matches: mRes.matches } }),
+      );
     } catch {
       setError('Unable to load live cricket centre right now.');
     } finally {
@@ -100,13 +135,25 @@ export function MatchListExplorer({
     return realMatches[0] ?? demoMatch;
   }, [realMatches, demoMatch]);
 
+  const queryMatchedAllReal = useMemo(() => {
+    const q = query.trim();
+    if (!q) return realMatches;
+    const localHits = realMatches.filter((m) => matchesSearchQuery(m, q));
+    if (!remoteSearchMatches) {
+      return [...localHits].sort((a, b) => scoreMatchSearch(b, q) - scoreMatchSearch(a, q));
+    }
+    const merged = new Map<string, MatchSummary>();
+    for (const m of remoteSearchMatches) merged.set(m.id, m);
+    for (const m of localHits) {
+      if (!merged.has(m.id)) merged.set(m.id, m);
+    }
+    return Array.from(merged.values()).sort(
+      (a, b) => scoreMatchSearch(b, q) - scoreMatchSearch(a, q),
+    );
+  }, [realMatches, remoteSearchMatches, query]);
+
   const filteredMatches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return realMatches.filter((m) => {
-      if (q) {
-        const hay = `${m.teamA} ${m.teamB} ${m.seriesName ?? ''} ${m.venue ?? ''} ${m.matchType ?? ''} ${m.matchNumberLabel ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+    return queryMatchedAllReal.filter((m) => {
       const cat = classifyMatchCategory(m);
       switch (filter) {
         case 'live':
@@ -127,13 +174,17 @@ export function MatchListExplorer({
           return true;
       }
     });
-  }, [realMatches, filter, query]);
+  }, [queryMatchedAllReal, filter]);
+
+  const crossFilterFallback =
+    query.trim().length > 0 && filteredMatches.length === 0 && queryMatchedAllReal.length > 0;
 
   // Group matches cleanly by status stage so multi-series fixtures pack dense 3-col grids without orphan single-card rows
   const groupedSections = useMemo(() => {
-    const liveList = filteredMatches.filter((m) => isLiveOrDelayedStatus(m.status));
-    const upcomingList = filteredMatches.filter((m) => isScheduledStatus(m.status));
-    const completedList = filteredMatches.filter((m) => isTerminalStatus(m.status));
+    const sourceList = crossFilterFallback ? queryMatchedAllReal : filteredMatches;
+    const liveList = sourceList.filter((m) => isLiveOrDelayedStatus(m.status));
+    const upcomingList = sourceList.filter((m) => isScheduledStatus(m.status));
+    const completedList = sourceList.filter((m) => isTerminalStatus(m.status));
 
     const sections: Array<{ title: string; badge: string; list: MatchSummary[] }> = [];
     if (liveList.length > 0) {
@@ -146,7 +197,7 @@ export function MatchListExplorer({
       sections.push({ title: 'Recent Results', badge: `${completedList.length} Completed`, list: completedList });
     }
     return sections;
-  }, [filteredMatches]);
+  }, [crossFilterFallback, queryMatchedAllReal, filteredMatches]);
 
   const liveCount = realMatches.filter((m) => isLiveOrDelayedStatus(m.status)).length;
   const upcomingCount = realMatches.filter((m) => isScheduledStatus(m.status)).length;
@@ -300,12 +351,46 @@ export function MatchListExplorer({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter team, series, or venue..."
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              placeholder="Filter IND vs SL, team, series, or venue..."
               aria-label="Filter matches"
-              className="h-9 pl-8 text-xs"
+              className="h-9 pl-8 pr-14 text-xs"
             />
+            {searchingDb && (
+              <span className="pointer-events-none absolute right-8 top-1/2 -translate-y-1/2 text-[10px] text-kb-cyan">
+                Sync
+              </span>
+            )}
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear filter"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-kb-muted hover:text-kb-text"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
+
+        {crossFilterFallback && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-kb-cyan/35 bg-kb-surface px-3.5 py-2 text-xs">
+            <span className="text-kb-muted">
+              No matches under <span className="font-semibold text-kb-text">{FILTER_TABS.find((t) => t.id === filter)?.label ?? filter}</span> — showing <span className="font-semibold text-kb-cyan">{queryMatchedAllReal.length}</span> matching {queryMatchedAllReal.length === 1 ? 'fixture' : 'fixtures'} across All Matches.
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-[11px]"
+              onClick={() => setFilter('all')}
+            >
+              Switch to All Matches
+            </Button>
+          </div>
+        )}
 
         {/* Real Matches Grouped by Series */}
         {loading ? (
@@ -333,7 +418,7 @@ export function MatchListExplorer({
             <p className="mt-1 text-xs text-kb-muted">
               Switch tabs to view other fixtures or test live ball-by-ball mechanics in the isolated Demo Sandbox below.
             </p>
-            {filter !== 'all' && (
+            {(filter !== 'all' || query) && (
               <Button
                 variant="outline"
                 size="sm"

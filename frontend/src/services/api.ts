@@ -37,7 +37,7 @@ async function requestJson<T>(
   const baseUrl = formatApiBaseUrl();
   const url = `${baseUrl}${path}`;
 
-  const dedupKey = method === 'GET' && !token ? url : null;
+  const dedupKey = method === 'GET' && !token && !rest.signal ? url : null;
   if (dedupKey) {
     const ttl = cacheMs ?? 2500;
     const cached = recentGetCache.get(dedupKey);
@@ -132,6 +132,26 @@ export const api = {
       '/api/matches',
       force ? { cacheMs: 0 } : undefined,
     );
+  },
+
+  searchMatches(
+    query: string,
+    options?: { limit?: number; status?: string; format?: string; signal?: AbortSignal },
+  ) {
+    const params = new URLSearchParams();
+    params.set('q', query);
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (options?.status) params.set('status', options.status);
+    if (options?.format) params.set('format', options.format);
+    return requestJson<{
+      query: string;
+      normalizedTokens: string[];
+      total: number;
+      matches: MatchSummary[];
+    }>(`/api/matches/search?${params.toString()}`, {
+      cacheMs: 5000,
+      signal: options?.signal,
+    });
   },
 
   getMatch(matchId: string, force = false) {

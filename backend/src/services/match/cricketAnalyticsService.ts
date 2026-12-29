@@ -155,6 +155,17 @@ export function computeStatisticalWinProbability(params: {
   const maxOvers = getFormatMaxOvers(params.matchType);
   const activeInn = params.activeInn;
 
+  if (
+    params.matchStatus === 'COMPLETED' ||
+    params.matchStatus === 'ABANDONED' ||
+    params.matchStatus === 'POSTPONED'
+  ) {
+    return {
+      available: false,
+      reason: 'Match has concluded.',
+    };
+  }
+
   if (params.providerWinProbability) {
     return {
       available: true,

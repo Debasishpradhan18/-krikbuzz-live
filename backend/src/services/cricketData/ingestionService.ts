@@ -224,6 +224,8 @@ class CricketIngestionService {
   private readonly liveScorecardFetchedAt = new Map<string, number>();
   private readonly lastMatchSignature = new Map<string, string>();
   private readonly pausedMatchIds = new Set<string>();
+  private readonly scorecardInFlight = new Map<string, Promise<boolean>>();
+  private readonly scorecardAttemptedAt = new Map<string, number>();
   private syncInFlight: Promise<{ synced: number; skipped: boolean; reason?: string }> | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private viewerPollTimer: NodeJS.Timeout | null = null;
@@ -1296,6 +1298,155 @@ class CricketIngestionService {
       );
     }
     return { synced, skipped: false };
+  }
+
+  /**
+   * Lazily backfills individual player batting/bowling scorecards when a user views
+   * a LIVE or COMPLETED match or asks the AI Match Assistant about player performance,
+   * while remaining strictly single-flight, persisted in PostgreSQL, and credit-guarded.
+   */
+  public async ensureMatchScorecard(
+    matchId: string,
+    options?: { providersOverride?: CricketDataProvider[] },
+  ): Promise<boolean> {
+    if (!matchId || matchId === 'demo') return false;
+    if (env.NODE_ENV === 'test' && !options?.providersOverride) return false;
+
+    const existingPromise = this.scorecardInFlight.get(matchId);
+    if (existingPromise) return existingPromise;
+
+    const lastAttempt = this.scorecardAttemptedAt.get(matchId) ?? 0;
+    if (Date.now() - lastAttempt < 60_000) return false;
+
+    const task = (async (): Promise<boolean> => {
+      try {
+        if (typeof prisma.match?.findUnique !== 'function') return false;
+        const row = await prisma.match.findUnique({
+          where: { id: matchId },
+          select: {
+            id: true,
+            teamA: true,
+            teamB: true,
+            source: true,
+            status: true,
+            matchType: true,
+            provider: true,
+            externalMatchId: true,
+            providerIds: true,
+            currentCycleId: true,
+            fieldSources: true,
+            playingXi: true,
+            lastSyncedAt: true,
+          },
+        });
+        if (
+          !row ||
+          row.source !== 'LIVE_API' ||
+          row.status === 'UPCOMING' ||
+          row.status === 'POSTPONED'
+        ) {
+          return false;
+        }
+
+        const fs =
+          row.fieldSources && typeof row.fieldSources === 'object'
+            ? (row.fieldSources as Record<string, unknown>)
+            : null;
+        if (fs?.scorecard) {
+          return false;
+        }
+
+        if (row.currentCycleId && typeof prisma.playerInningsStat?.count === 'function') {
+          const statCount = await prisma.playerInningsStat.count({
+            where: { innings: { matchCycleId: row.currentCycleId } },
+          });
+          if (statCount > 0) {
+            return false;
+          }
+        }
+
+        const nowMs = Date.now();
+        if (isTerminalLifecycleStatus(row.status) && lastAttempt > 0) {
+          return false;
+        }
+        this.scorecardAttemptedAt.set(matchId, nowMs);
+
+        const candidates = this.resolveActiveCandidates(undefined, options?.providersOverride);
+        if (candidates.length === 0) return false;
+
+        if (!this.quotaHydrated || options?.providersOverride) {
+          await this.hydrateQuotaStateFromDb(undefined, options?.providersOverride);
+        }
+
+        const pMap =
+          row.providerIds && typeof row.providerIds === 'object'
+            ? (row.providerIds as Record<string, string>)
+            : {};
+
+        for (const provider of candidates) {
+          const extId =
+            pMap[provider.name] ??
+            (row.provider === provider.name ? row.externalMatchId : null);
+          if (!extId) continue;
+
+          const pState = this.getOrInitState(provider.name);
+          const check = this.checkProviderEligibility(provider);
+          if (!check.eligible) continue;
+
+          if (provider.name === 'apish') {
+            if (
+              pState.creditsRemaining !== null &&
+              pState.creditsRemaining - 2 < CricketIngestionService.APISH_EMERGENCY_CREDIT_FLOOR
+            ) {
+              continue;
+            }
+          } else if (provider.name === 'cricketdata') {
+            const avail =
+              this.getEffectiveCricketDataLimit(pState) - this.getEffectiveCricketDataUsed(pState);
+            if (avail < 10) continue;
+          }
+
+          try {
+            const isLive = row.status === 'LIVE' || row.status === 'DELAYED';
+            const detailRes = await provider.fetchMatchDetail(extId, {
+              includeCommentary: isLive,
+              includeSquads: !row.playingXi,
+            });
+            pState.hitsUsedToday += detailRes.hitsConsumed;
+            if (detailRes.hitsToday !== undefined) pState.providerHitsToday = detailRes.hitsToday;
+            if (detailRes.hitsLimit !== undefined) pState.providerHitsLimit = detailRes.hitsLimit;
+            if (provider.name === 'apish' && pState.creditsRemaining !== null) {
+              pState.creditsRemaining = Math.max(0, pState.creditsRemaining - detailRes.hitsConsumed);
+            }
+            pState.lastStatus = 200;
+            await this.persistQuotaStateToDb(provider.name);
+
+            if (detailRes.match) {
+              await this.ingestNormalizedMatch(detailRes.match);
+              invalidateMatchCache(matchId);
+              return true;
+            }
+          } catch (err) {
+            const parsed = parseProviderErrorStatus(err);
+            pState.lastStatus = parsed.status;
+            if (parsed.status === 401 || parsed.status === 403) pState.isUnauthorized = true;
+            if (parsed.status === 429) {
+              pState.rateLimitedUntil = new Date(Date.now() + 3 * 60_000).toISOString();
+            }
+            if (env.NODE_ENV !== 'test') {
+              console.warn(`[CricketIngestion] On-demand scorecard fetch failed for ${matchId}: ${parsed.message}`);
+            }
+            await this.persistQuotaStateToDb(provider.name).catch(() => undefined);
+          }
+        }
+        return false;
+      } finally {
+        this.scorecardInFlight.delete(matchId);
+      }
+    })();
+
+    this.scorecardInFlight.set(matchId, task);
+    return task;
   }
 
   private async reconcileSafeDuplicateCompletedMatches(): Promise<void> {

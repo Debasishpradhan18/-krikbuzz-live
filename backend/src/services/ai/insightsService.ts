@@ -95,6 +95,13 @@ export function buildDeterministicInsights(stats: VerifiedMatchStats): MatchInsi
     }
   }
 
+  const hasMatchScoring =
+    stats.runs > 0 ||
+    stats.wickets > 0 ||
+    stats.inningsSummaries.some((i) => i.runs > 0 || i.wickets > 0);
+  const hasMatchWickets =
+    stats.wickets > 0 || stats.inningsSummaries.some((i) => i.wickets > 0);
+
   const topBatterInsight =
     stats.topScorers.length > 0
       ? stats.topScorers
@@ -103,7 +110,9 @@ export function buildDeterministicInsights(stats: VerifiedMatchStats): MatchInsi
               `${b.name} (${b.team}): ${b.runs} runs off ${b.balls} balls (${b.fours} fours, ${b.sixes} sixes)`,
           )
           .join(' | ')
-      : 'No batter has scored runs in this cycle yet.';
+      : hasMatchScoring
+        ? 'Individual batting figures unavailable from the upstream scorecard (team innings total recorded above).'
+        : 'No batter has scored runs in this cycle yet.';
 
   const topBowlerInsight =
     stats.topBowlers.length > 0
@@ -115,7 +124,9 @@ export function buildDeterministicInsights(stats: VerifiedMatchStats): MatchInsi
           .join(' | ')
       : stats.currentBowler
         ? `Current bowler ${stats.currentBowler.name}: ${stats.currentBowler.wickets}/${stats.currentBowler.runsConceded} in ${stats.currentBowler.overs} overs`
-        : 'No bowling figures recorded in this cycle yet.';
+        : hasMatchWickets
+          ? 'Individual bowling figures unavailable from the upstream scorecard.'
+          : 'No bowling figures recorded in this cycle yet.';
 
   const boundaryHighlight =
     stats.totalBoundaries > 0
@@ -232,7 +243,7 @@ function parseGroundedInsightsReply(
 
 export async function getMatchInsights(matchId: string): Promise<MatchInsights> {
   const stats = await getVerifiedMatchStats(matchId);
-  const cacheKey = `${matchId}:${stats.cycleNumber}:${stats.totalDeliveriesInCycle}:${stats.runs}:${stats.wickets}`;
+  const cacheKey = `${matchId}:${stats.status}:${stats.cycleNumber}:${stats.totalDeliveriesInCycle}:${stats.runs}:${stats.wickets}:${stats.topScorers.length}:${stats.topBowlers.length}`;
   const cached = insightsResponseCache.get(cacheKey);
   if (cached) {
     return cached;

@@ -324,22 +324,26 @@ export function LiveScoreboard({
                 </p>
               </div>
             )}
-            {match.score.requiredRunRate !== null && match.score.requiredRunRate !== undefined && (
-              <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
-                <p className="text-[10px] uppercase text-kb-muted">RRR</p>
-                <p className="font-score text-sm font-bold text-kb-warning">
-                  {match.score.requiredRunRate.toFixed(2)}
-                </p>
-              </div>
-            )}
-            {match.remainingBalls !== null && match.remainingBalls !== undefined && (
-              <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
-                <p className="text-[10px] uppercase text-kb-muted">Balls Left</p>
-                <p className="font-score text-sm font-bold text-kb-cyan">
-                  {match.remainingBalls}
-                </p>
-              </div>
-            )}
+            {(match.status === 'LIVE' || match.status === 'DELAYED') &&
+              match.score.requiredRunRate !== null &&
+              match.score.requiredRunRate !== undefined && (
+                <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+                  <p className="text-[10px] uppercase text-kb-muted">RRR</p>
+                  <p className="font-score text-sm font-bold text-kb-warning">
+                    {match.score.requiredRunRate.toFixed(2)}
+                  </p>
+                </div>
+              )}
+            {(match.status === 'LIVE' || match.status === 'DELAYED') &&
+              match.remainingBalls !== null &&
+              match.remainingBalls !== undefined && (
+                <div className="rounded-lg border border-kb-border bg-kb-card px-2.5 py-1 text-center">
+                  <p className="text-[10px] uppercase text-kb-muted">Balls Left</p>
+                  <p className="font-score text-sm font-bold text-kb-cyan">
+                    {match.remainingBalls}
+                  </p>
+                </div>
+              )}
           </div>
         </div>
 

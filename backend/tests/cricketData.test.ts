@@ -1575,4 +1575,380 @@ describe('Phase 1 — Provider-Independent Real Cricket Data Layer', () => {
     // Unverified overdue orphan remains UPCOMING (not blindly auto-completed!)
     expect(state.matches.get('live_apish_overdue_orphan')?.status).toBe('UPCOMING');
   });
+
+  it('lazily backfills missing COMPLETED match scorecard via ensureMatchScorecard once and suppresses COMPLETED win probability', async () => {
+    const { computeStatisticalWinProbability } = await import(
+      '../src/services/match/cricketAnalyticsService.js'
+    );
+
+    // 1. COMPLETED matches never surface stale 50/50 provider win probability
+    const wp = computeStatisticalWinProbability({
+      teamA: 'India',
+      teamB: 'Sri Lanka',
+      matchType: 'T20',
+      matchStatus: 'COMPLETED',
+      providerWinProbability: {
+        team1Name: 'India',
+        team1Percent: 50,
+        team2Name: 'Sri Lanka',
+        team2Percent: 50,
+        drawPercent: 0,
+      },
+      activeInn: {
+        totalRuns: 242,
+        totalWickets: 10,
+        legalBalls: 118,
+        target: 260,
+        battingTeam: 'Sri Lanka',
+        bowlingTeam: 'India',
+      },
+    });
+    expect(wp.available).toBe(false);
+    expect(wp.reason).toBe('Match has concluded.');
+
+    // 2. Seed a completed match without player scorecard yet
+    state.matches.set('live_apish_151668', {
+      id: 'live_apish_151668',
+      teamA: 'India',
+      teamB: 'Sri Lanka',
+      status: 'COMPLETED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      provider: 'apish',
+      externalMatchId: '151668',
+      providerIds: { apish: '151668' },
+      currentInnings: 2,
+      currentSequence: 0,
+      currentOver: 19,
+      currentCycleId: 'cyc_sl_ind',
+      fieldSources: { scores: { provider: 'apish', updatedAt: new Date().toISOString() } },
+      playingXi: null,
+      lastSyncedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.cycles.set('live_apish_151668:1', {
+      id: 'cyc_sl_ind',
+      matchId: 'live_apish_151668',
+      cycleNumber: 1,
+      status: 'COMPLETED',
+      resultText: 'India won by 17 runs',
+    });
+
+    state.quota.set('apish', {
+      provider: 'apish',
+      dateUtc: new Date().toISOString().slice(0, 10),
+      hitsUsedToday: 15,
+      creditsRemaining: 85,
+      creditsTotalLimit: 1000,
+    });
+
+    const fetchDetailSpy = vi.fn(async (extId: string, opts?: { includeCommentary?: boolean }) => {
+      expect(extId).toBe('151668');
+      expect(opts?.includeCommentary).toBe(false);
+      return {
+        hitsConsumed: 2,
+        match: {
+          externalMatchId: '151668',
+          provider: 'apish' as const,
+          name: 'India vs Sri Lanka',
+          teamA: 'India',
+          teamB: 'Sri Lanka',
+          matchType: 'T20',
+          seriesName: 'Sri Lanka tour of India',
+          venue: 'Pune',
+          matchStatus: 'COMPLETED' as const,
+          statusText: 'India won by 17 runs',
+          hasScorecard: true,
+          fetchedAt: new Date().toISOString(),
+          innings: [
+            {
+              inningsNumber: 1,
+              battingTeam: 'India',
+              bowlingTeam: 'Sri Lanka',
+              totalRuns: 259,
+              totalWickets: 6,
+              legalBalls: 120,
+              target: null,
+              status: 'COMPLETED' as const,
+              batters: [
+                {
+                  name: 'Sanju Samson',
+                  runs: 82,
+                  balls: 44,
+                  fours: 7,
+                  sixes: 5,
+                  isOut: true,
+                  dismissalText: 'b Hasaranga',
+                  battingOrder: 1,
+                },
+              ],
+              bowlers: [
+                {
+                  name: 'Wanindu Hasaranga',
+                  ballsBowled: 24,
+                  runsConceded: 36,
+                  wicketsTaken: 2,
+                },
+              ],
+            },
+          ],
+        },
+      };
+    });
+
+    const mockProvider: import('../src/services/cricketData/types.js').CricketDataProvider = {
+      name: 'apish',
+      isConfigured: () => true,
+      async fetchCurrentMatches() {
+        return { matches: [], hitsConsumed: 0 };
+      },
+      fetchMatchDetail: fetchDetailSpy,
+    };
+
+    const first = await cricketIngestionService.ensureMatchScorecard('live_apish_151668', {
+      providersOverride: [mockProvider],
+    });
+    expect(first).toBe(true);
+    expect(fetchDetailSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (state.matches.get('live_apish_151668')?.fieldSources as Record<string, unknown>)?.scorecard,
+    ).toBeDefined();
+    expect(state.playerStats.size).toBe(2);
+
+    // Repeating must NOT spend another API credit once scorecard is cached in DB
+    const second = await cricketIngestionService.ensureMatchScorecard('live_apish_151668', {
+      providersOverride: [mockProvider],
+    });
+    expect(second).toBe(false);
+    expect(fetchDetailSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles API.SH detail.result returned as an object without throwing TypeError in fetchMatchDetail', async () => {
+    const objResultFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/cricbuzz/v1/match?match_id=151668')) {
+        return new Response(
+          JSON.stringify({
+            match_id: 151668,
+            description: '3rd T20I',
+            format: 'T20',
+            complete: true,
+            state: 'Complete',
+            status: 'India won by 17 runs',
+            result: { type: 'win', winning_team: 'India', winning_team_id: 2, margin: 17, by_runs: true },
+            team1: { id: 2, name: 'India' },
+            team2: { id: 5, name: 'Sri Lanka' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/cricbuzz/v1/scorecard?match_id=151668')) {
+        return new Response(
+          JSON.stringify({
+            match_id: 151668,
+            complete: true,
+            status: 'India won by 17 runs',
+            innings: [
+              {
+                innings_id: 1,
+                batting_team: { id: 2, name: 'India' },
+                bowling_team: { id: 5, name: 'Sri Lanka' },
+                score: 259,
+                wickets: 6,
+                overs: 20,
+                balls: 120,
+                batting: [{ player_id: 51791, name: 'Vaibhav Sooryavanshi', runs: 66, balls: 25, fours: 5, sixes: 7, is_out: true, dismissal: 'lbw b Viyaskanth' }],
+                bowling: [{ player_id: 18509, name: 'Nuwan Thushara', overs: 4, maidens: 0, runs: 46, wickets: 0, balls: 24 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const provider = new ApishCricketProvider('ash_test', 'https://api.api.sh', objResultFetch as typeof fetch);
+    const res = await provider.fetchMatchDetail('151668', { includeCommentary: false, includeSquads: false });
+    expect(res.hitsConsumed).toBe(2);
+    expect(res.match?.matchStatus).toBe('COMPLETED');
+    expect(res.match?.statusText).toBe('India won by 17 runs');
+    expect(res.match?.hasScorecard).toBe(true);
+    expect(res.match?.innings[0].batters[0].name).toBe('Vaibhav Sooryavanshi');
+  });
+
+  it('supports PostgreSQL global search across abbreviations, reversed team order, separators, partial/typo tolerance, all lifecycle states, ranking, and deduplication via GET /api/matches/search', async () => {
+    state.matches.set('live_apish_151668', {
+      id: 'live_apish_151668',
+      teamA: 'India',
+      teamB: 'Sri Lanka',
+      status: 'COMPLETED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      matchNumberLabel: '3rd T20I',
+      seriesName: 'Sri Lanka tour of India, 2026',
+      venue: 'Maharashtra Cricket Association Stadium, Pune',
+      currentInnings: 2,
+      currentSequence: 0,
+      currentCycleId: 'cyc_ind_sl',
+      scheduledStartAt: new Date('2026-12-27T13:30:00.000Z'),
+      completedAt: new Date('2026-12-27T17:00:00.000Z'),
+      createdAt: new Date('2026-12-27T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-27T17:00:00.000Z'),
+    });
+    // Exact canonical duplicate row to verify deduplication in search results
+    state.matches.set('live_cd_ind_sl_dup', {
+      id: 'live_cd_ind_sl_dup',
+      teamA: 'Sri Lanka',
+      teamB: 'India',
+      status: 'COMPLETED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      matchNumberLabel: '3rd T20I',
+      seriesName: 'Sri Lanka tour of India, 2026',
+      venue: 'Pune',
+      currentInnings: 2,
+      currentSequence: 0,
+      currentCycleId: 'cyc_ind_sl_dup',
+      scheduledStartAt: new Date('2026-12-27T13:30:00.000Z'),
+      completedAt: new Date('2026-12-27T17:00:00.000Z'),
+      createdAt: new Date('2026-12-27T10:01:00.000Z'),
+      updatedAt: new Date('2026-12-27T17:00:00.000Z'),
+    });
+    state.matches.set('live_apish_indw_slw', {
+      id: 'live_apish_indw_slw',
+      teamA: 'India Women',
+      teamB: 'Sri Lanka Women',
+      status: 'UPCOMING',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      matchNumberLabel: '1st T20I',
+      seriesName: 'India Women v Sri Lanka Women',
+      venue: 'Bengaluru',
+      currentInnings: 1,
+      currentSequence: 0,
+      scheduledStartAt: new Date('2026-12-30T13:30:00.000Z'),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.matches.set('live_apish_aus_eng', {
+      id: 'live_apish_aus_eng',
+      teamA: 'Australia',
+      teamB: 'England',
+      status: 'LIVE',
+      source: 'LIVE_API',
+      matchType: 'TEST',
+      matchNumberLabel: '4th Test',
+      seriesName: 'The Ashes',
+      venue: 'Melbourne Cricket Ground',
+      currentInnings: 2,
+      currentSequence: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.matches.set('live_apish_sa_nz', {
+      id: 'live_apish_sa_nz',
+      teamA: 'South Africa',
+      teamB: 'New Zealand',
+      status: 'DELAYED',
+      source: 'LIVE_API',
+      matchType: 'ODI',
+      seriesName: 'Champions Series',
+      venue: 'Centurion',
+      currentInnings: 1,
+      currentSequence: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.matches.set('live_apish_pak_ban', {
+      id: 'live_apish_pak_ban',
+      teamA: 'Pakistan',
+      teamB: 'Bangladesh',
+      status: 'POSTPONED',
+      source: 'LIVE_API',
+      matchType: 'ODI',
+      seriesName: 'Asia Tour',
+      venue: 'Lahore',
+      currentInnings: 1,
+      currentSequence: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.matches.set('live_apish_wi_dom', {
+      id: 'live_apish_wi_dom',
+      teamA: 'West Indies',
+      teamB: 'Sydney Sixers',
+      status: 'ABANDONED',
+      source: 'LIVE_API',
+      matchType: 'T20',
+      seriesName: 'Big Bash Invitational',
+      venue: 'Sydney Cricket Ground',
+      currentInnings: 1,
+      currentSequence: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    state.matches.set('live_apish_vijay', {
+      id: 'live_apish_vijay',
+      teamA: 'Jharkhand',
+      teamB: 'Hyderabad',
+      status: 'LIVE',
+      source: 'LIVE_API',
+      matchType: 'ODI',
+      seriesName: 'Vijay Hazare Trophy 2026-27',
+      venue: 'Ahmedabad',
+      currentInnings: 2,
+      currentSequence: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const app = createApp();
+
+    // 1. "ind vs sl" matches completed India vs Sri Lanka + ranks exact above India Women vs Sri Lanka Women + deduplicates
+    const indSlRes = await request(app).get('/api/matches/search?q=ind%20vs%20sl');
+    expect(indSlRes.status).toBe(200);
+    expect(indSlRes.body.matches.length).toBeGreaterThanOrEqual(2);
+    expect(indSlRes.body.matches[0].id).toBe('live_apish_151668');
+    expect(indSlRes.body.matches.filter((m: any) => m.teamA === 'India' || m.teamB === 'India')).toHaveLength(1);
+
+    // 2. Reversed team order + case-insensitive ("SL VS IND")
+    const revRes = await request(app).get('/api/matches/search?q=SL%20VS%20IND');
+    expect(revRes.status).toBe(200);
+    expect(revRes.body.matches[0].id).toBe('live_apish_151668');
+
+    // 3. Separators ("ind-sl", "india versus sri lanka", "sl / ind pune")
+    for (const q of ['ind-sl', 'india versus sri lanka', 'sl / ind pune']) {
+      const r = await request(app).get(`/api/matches/search?q=${encodeURIComponent(q)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.matches[0].id).toBe('live_apish_151668');
+    }
+
+    // 4. Typo tolerance ("indai vs srilnka", "austrlia vs engalnd")
+    const typo1 = await request(app).get('/api/matches/search?q=indai%20vs%20srilnka');
+    expect(typo1.status).toBe(200);
+    expect(typo1.body.matches[0].teamA).toBe('India');
+
+    const typo2 = await request(app).get('/api/matches/search?q=austrlia%20vs%20engalnd');
+    expect(typo2.status).toBe(200);
+    expect(typo2.body.matches[0].id).toBe('live_apish_aus_eng');
+
+    // 5. Additional abbreviations + delayed/postponed/abandoned/domestic/franchise/women
+    const saNz = await request(app).get('/api/matches/search?q=SA%20vs%20NZ');
+    expect(saNz.body.matches[0].id).toBe('live_apish_sa_nz');
+
+    const pakBan = await request(app).get('/api/matches/search?q=PAK%20v%20BAN');
+    expect(pakBan.body.matches[0].id).toBe('live_apish_pak_ban');
+
+    const wiSix = await request(app).get('/api/matches/search?q=WI%20vs%20Sixers');
+    expect(wiSix.body.matches[0].id).toBe('live_apish_wi_dom');
+
+    const domestic = await request(app).get('/api/matches/search?q=Vijay%20Hazare');
+    expect(domestic.body.matches[0].id).toBe('live_apish_vijay');
+
+    // 6. Partial series/venue/format query
+    const partial = await request(app).get('/api/matches/search?q=Melb%20Test');
+    expect(partial.body.matches[0].id).toBe('live_apish_aus_eng');
+  });
 });

@@ -129,7 +129,7 @@ export function detectQuestionIntent(question: string): QuestionIntent {
     return 'MATCH_SUMMARY';
   }
   if (
-    /(player\s*(performance|stats|statistics)|batting\s*stats|bowling\s*(figures|stats)|scorecard|performing(\s*best)?|best\s*performer)/.test(
+    /(player\s*(performance|stats|statistics)|batting\s*stats|bowling\s*(figures|stats)|scorecard|performing(\s*best)?|best\s*performer|who\s+performed\s+best|star\s*player|player\s*of\s*the\s*match|man\s*of\s*the\s*match)/.test(
       q,
     )
   ) {
@@ -139,14 +139,34 @@ export function detectQuestionIntent(question: string): QuestionIntent {
   return 'GENERAL_MATCH_QUERY';
 }
 
+function buildAggregateScoreOverview(stats: VerifiedMatchStats): string {
+  if (stats.inningsSummaries.length > 0) {
+    const line = stats.inningsSummaries
+      .map((i) => `${i.battingTeam} ${i.runs}/${i.wickets} (${i.overs} ov)`)
+      .join(' vs ');
+    return stats.resultText ? `${line} — ${stats.resultText}` : line;
+  }
+  return `${stats.battingTeam} ${stats.runs}/${stats.wickets} (${stats.overs} ov)`;
+}
+
 function buildDeterministicFactAnswer(
   intent: Exclude<QuestionIntent, 'OUT_OF_SCOPE_OR_INJECTION' | 'GENERAL_MATCH_QUERY'>,
   stats: VerifiedMatchStats,
 ): string {
+  const totalInningsRuns = stats.inningsSummaries.reduce((s, i) => s + i.runs, stats.runs);
+  const totalInningsWickets = Math.max(
+    stats.wickets,
+    stats.inningsSummaries.reduce((s, i) => s + i.wickets, 0),
+  );
+  const hasMatchScoring = totalInningsRuns > 0 || totalInningsWickets > 0;
+  const overview = buildAggregateScoreOverview(stats);
+
   switch (intent) {
     case 'TOP_SCORER': {
       if (stats.topScorers.length === 0) {
-        return 'No runs have been scored in this match cycle yet.';
+        return hasMatchScoring
+          ? `${overview}. Individual batter scores are currently unavailable from the upstream scorecard.`
+          : 'No runs have been scored in this match cycle yet.';
       }
       if (stats.topScorers.length === 1) {
         const s = stats.topScorers[0];
@@ -157,7 +177,9 @@ function buildDeterministicFactAnswer(
     }
     case 'MOST_WICKETS': {
       if (stats.topBowlers.length === 0) {
-        return 'No wickets have been taken in this match cycle yet.';
+        return totalInningsWickets > 0
+          ? `${overview}. Individual bowler figures are currently unavailable from the upstream scorecard.`
+          : 'No wickets have been taken in this match cycle yet.';
       }
       if (stats.topBowlers.length === 1) {
         const b = stats.topBowlers[0];
@@ -246,14 +268,21 @@ function buildDeterministicFactAnswer(
       return `Match ${stats.teamA} vs ${stats.teamB} (Cycle #${stats.cycleNumber}, Innings ${stats.currentInnings}): ${stats.battingTeam} ${stats.runs}/${stats.wickets} in ${stats.overs} overs (CRR ${stats.runRate.toFixed(2)}).${chasePart}${leaderPart}`;
     }
     case 'PLAYER_PERFORMANCE': {
+      if (stats.topScorers.length === 0 && stats.topBowlers.length === 0 && hasMatchScoring) {
+        return `${overview}. Individual player batting and bowling figures are currently unavailable from the upstream scorecard.`;
+      }
       const batterPart =
         stats.topScorers.length > 0
           ? `Leading batter: ${stats.topScorers.map((b) => `${b.name} (${b.runs} off ${b.balls}, ${b.fours} fours, ${b.sixes} sixes)`).join(', ')}.`
-          : 'No batter runs recorded yet.';
+          : hasMatchScoring
+            ? 'Individual batter figures are currently unavailable from the upstream scorecard.'
+            : 'No batter runs recorded yet.';
       const bowlerPart =
         stats.topBowlers.length > 0
           ? `Leading bowler: ${stats.topBowlers.map((b) => `${b.name} (${b.wickets}/${b.runsConceded} in ${b.overs} overs)`).join(', ')}.`
-          : 'No wickets taken yet.';
+          : totalInningsWickets > 0
+            ? 'Individual bowler figures are currently unavailable from the upstream scorecard.'
+            : 'No wickets taken yet.';
       return `${batterPart} ${bowlerPart}`;
     }
     case 'COMPARE_TEAMS': {
@@ -367,7 +396,7 @@ export async function answerMatchQuestionWithMeta(params: {
 
   const stats = await getVerifiedMatchStats(params.matchId);
   const normalizedQuestion = params.question.toLowerCase().replace(/\s+/g, ' ').trim();
-  const cacheKey = `${params.matchId}:${stats.cycleNumber}:${stats.totalDeliveriesInCycle}:${stats.runs}:${stats.wickets}:${normalizedQuestion}`;
+  const cacheKey = `${params.matchId}:${stats.status}:${stats.cycleNumber}:${stats.totalDeliveriesInCycle}:${stats.runs}:${stats.wickets}:${stats.topScorers.length}:${stats.topBowlers.length}:${normalizedQuestion}`;
   const cachedAnswer = qaResponseCache.get(cacheKey);
   if (cachedAnswer) {
     return {

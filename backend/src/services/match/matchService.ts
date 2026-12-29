@@ -725,7 +725,7 @@ export async function listMatches(bypassCache = false) {
 
   const run = async () => {
     try {
-      const result = await raceTimeout(computeListMatches(), 16_000, 'LIST_MATCHES');
+      const result = await raceTimeout(computeListMatches(), 28_000, 'LIST_MATCHES');
       if (env.NODE_ENV !== 'test') {
         matchesListCache = { data: result, expiresAt: Date.now() + 20_000 };
         lastGoodList = result;
@@ -791,9 +791,19 @@ async function computeListMatches() {
     .map((m) => m.currentCycleId)
     .filter((id): id is string => Boolean(id));
 
-  const cycles =
+  const liveRealCycleIds = matches
+    .filter(
+      (m) =>
+        m.source === 'LIVE_API' &&
+        m.status === 'LIVE' &&
+        Boolean(m.currentCycleId) &&
+        m.currentSequence > 0,
+    )
+    .map((m) => m.currentCycleId as string);
+
+  const [cycles, ballRows] = await Promise.all([
     cycleIds.length > 0 && typeof prisma.matchCycle?.findMany === 'function'
-      ? await withDbRetry(
+      ? withDbRetry(
           () =>
             prisma.matchCycle.findMany({
               where: { id: { in: cycleIds } },
@@ -819,7 +829,22 @@ async function computeListMatches() {
             }),
           { label: 'listMatchesCycles' },
         )
-      : [];
+      : Promise.resolve([]),
+    liveRealCycleIds.length > 0 && typeof prisma.ball?.findMany === 'function'
+      ? withDbRetry(
+          () =>
+            prisma.ball.findMany({
+              where: {
+                matchCycleId: { in: liveRealCycleIds },
+                OR: [{ externalBallKey: null }, { NOT: { externalBallKey: { contains: ':snap:' } } }],
+              },
+              distinct: ['matchId'],
+              select: { matchId: true },
+            }),
+          { label: 'listMatchesLiveBalls' },
+        )
+      : Promise.resolve([]),
+  ]);
   const cycleById = new Map(cycles.map((c) => [c.id, c]));
 
   const priority = (m: (typeof matches)[number]): number => {
@@ -846,23 +871,9 @@ async function computeListMatches() {
     return tb - ta;
   });
 
-  const liveRealCycleIds = matches
-    .filter((m) => m.source === 'LIVE_API' && m.status === 'LIVE' && Boolean(m.currentCycleId))
-    .map((m) => m.currentCycleId as string);
-
   const liveMatchesWithVerifiedBalls = new Set<string>();
-  if (liveRealCycleIds.length > 0 && typeof prisma.ball?.findMany === 'function') {
-    const ballRows = await prisma.ball.findMany({
-      where: {
-        matchCycleId: { in: liveRealCycleIds },
-        OR: [{ externalBallKey: null }, { NOT: { externalBallKey: { contains: ':snap:' } } }],
-      },
-      distinct: ['matchId'],
-      select: { matchId: true },
-    });
-    for (const r of ballRows) {
-      liveMatchesWithVerifiedBalls.add(r.matchId);
-    }
+  for (const r of ballRows) {
+    liveMatchesWithVerifiedBalls.add(r.matchId);
   }
 
   const demoMatch = matches.find((m) => m.id === 'demo' || m.source === 'DEMO');

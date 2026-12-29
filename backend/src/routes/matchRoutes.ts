@@ -12,6 +12,7 @@ import {
   getMatchAnalyticsController,
   getMatchController,
   listMatchesController,
+  searchMatchesController,
   simulateMatchController,
 } from '../controllers/matchController.js';
 import {
@@ -24,6 +25,7 @@ import { authenticateJWT, optionalAuth, requireRole } from '../middleware/auth.j
 export const matchRouter = Router();
 
 matchRouter.get('/', listMatchesController);
+matchRouter.get('/search', searchMatchesController);
 matchRouter.get('/:id', getMatchController);
 matchRouter.get('/:id/analytics', getMatchAnalyticsController);
 matchRouter.get('/:id/balls', getBallsSinceController);
